@@ -1,0 +1,2322 @@
+<!DOCTYPE html>
+<html lang="id"><head><script data-bard-client-injected="true">
+  document.addEventListener('input', (event) => {
+    if (event.target && (event.target.isContentEditable || event.target.hasAttribute('contenteditable'))) {
+      const clonedDoc = document.cloneNode(true);
+      const injectedScripts = clonedDoc.querySelectorAll('[data-bard-client-injected="true"]');
+      injectedScripts.forEach(el => el.remove());
+      window.parent.postMessage({
+        type: 'inlineEdit',
+        html: '<!DOCTYPE html>\n' + clonedDoc.documentElement.outerHTML
+      }, '*');
+    }
+  });
+</script><script data-bard-client-injected="true">(function(){'use strict';window.addEventListener("message",a=>{a.data&&a.data.type==="SUPPLEMENTAL_DATA_UPDATE"&&window.dispatchEvent(new CustomEvent("supplementaldataupdate",{detail:a.data.data}))});}).call(this);
+</script><script data-bard-client-injected="true">(function() {
+  const SCROLL_KEYS = new Set([
+    'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
+    ' ', 'Spacebar', 'PageUp', 'PageDown', 'Home', 'End',
+  ]);
+  const HORIZONTAL_KEYS = new Set(['ArrowLeft', 'ArrowRight']);
+
+  function isTextEntryTarget(target) {
+    if (!target) return false;
+    const tagName = target.tagName;
+    return tagName === 'INPUT' || tagName === 'TEXTAREA' ||
+        tagName === 'SELECT' || target.isContentEditable === true;
+  }
+
+  // An element absorbs the key only if it both overflows on the axis being
+  // scrolled and is configured to scroll on that axis. The cheap dimension
+  // test runs first because getComputedStyle forces a style recalc, and this
+  // runs on every keypress. Each axis is read from its own longhand: the
+  // 'overflow' shorthand serializes as two values when the axes differ, which
+  // is the common 'overflow-x: hidden; overflow-y: auto' pane.
+  function canScroll(node, horizontal) {
+    const overflows = horizontal ? node.scrollWidth > node.clientWidth
+                                 : node.scrollHeight > node.clientHeight;
+    if (!overflows) return false;
+    const style = window.getComputedStyle(node);
+    const overflow = horizontal ? style.overflowX : style.overflowY;
+    return overflow === 'auto' || overflow === 'scroll';
+  }
+
+  // Walks up from the event target so nested scrollers keep their behavior.
+  // <body> is included because pages that pin the root height make it the
+  // scroll container.
+  function hasScrollableAncestor(target, horizontal) {
+    let node = target;
+    while (node && node !== document.documentElement) {
+      if (canScroll(node, horizontal)) return true;
+      node = node.parentElement;
+    }
+    return false;
+  }
+
+  function rootCanScroll(horizontal) {
+    const scroller = document.scrollingElement || document.documentElement;
+    if (!scroller) return false;
+    // Tolerate a pixel of rounding so subpixel layouts do not look scrollable.
+    return horizontal ? scroller.scrollWidth > window.innerWidth + 1
+                      : scroller.scrollHeight > window.innerHeight + 1;
+  }
+
+  window.addEventListener('keydown', function(event) {
+    if (!SCROLL_KEYS.has(event.key)) return;
+    if (event.defaultPrevented) return;
+    // Alt and Meta turn arrows into browser history navigation, and Ctrl is
+    // reserved for shortcuts, so none of them are scroll intent.
+    if (event.altKey || event.metaKey || event.ctrlKey) return;
+
+    const target = event.target;
+    if (isTextEntryTarget(target)) return;
+
+    // Anything that can still absorb the scroll gets to keep it.
+    const horizontal = HORIZONTAL_KEYS.has(event.key);
+    if (rootCanScroll(horizontal)) return;
+    if (hasScrollableAncestor(target, horizontal)) return;
+
+    event.preventDefault();
+  }, {capture: true, passive: false});
+})();</script><script data-bard-client-injected="true">
+let realOriginalGetUserMedia = null;
+if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+  realOriginalGetUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+}
+
+(function() {
+  if (navigator.mediaDevices && navigator.mediaDevices.__proto__) {
+    try {
+      Object.defineProperty(navigator.mediaDevices.__proto__, 'getUserMedia', {
+        get: function() {
+          return undefined; // Or throw an error
+        },
+        configurable: false
+      });
+    } catch (error) {
+      console.error("Error defining prototype getter:", error);
+    }
+  }
+})();
+
+(function() {
+  const pendingMediaResolvers = {};
+  let nextMediaPromiseId = 0;
+
+  function requestMediaPermissions(constraints) {
+    const mediaPromiseId = nextMediaPromiseId++;
+    const promise = new Promise((resolve, reject) => {
+      pendingMediaResolvers[mediaPromiseId] = (granted) => {
+        delete pendingMediaResolvers[mediaPromiseId];
+        resolve(granted);
+      };
+    });
+
+    window.parent.postMessage({
+      type: 'requestMediaPermission',
+      constraints: constraints,
+      promiseId: mediaPromiseId,
+    }, '*');
+
+    return promise;
+  }
+
+  let originalGetUserMedia = realOriginalGetUserMedia;
+
+  function interceptGetUserMedia() {
+    if (navigator.mediaDevices) {
+      Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+        value: function(constraints) {
+          return requestMediaPermissions(constraints).then((granted) => {
+            if (granted) {
+              if (originalGetUserMedia) {
+                return originalGetUserMedia(constraints);
+              } else {
+                throw new Error("Original getUserMedia not available.");
+              }
+            } else {
+              throw new DOMException('Permission denied', 'NotAllowedError');
+            }
+          });
+        },
+        writable: false,
+        configurable: false
+      });
+    }
+  }
+
+  interceptGetUserMedia();
+
+  const observer = new MutationObserver(function(mutationsList, observer) {
+    for (const mutation of mutationsList) {
+      if (mutation.type === 'reconfigured' && mutation.name === 'getUserMedia' && mutation.object === navigator.mediaDevices) {
+        interceptGetUserMedia();
+      } else if (mutation.type === 'attributes' && mutation.attributeName === 'getUserMedia' && mutation.target === navigator.mediaDevices) {
+        interceptGetUserMedia();
+      } else if (mutation.type === 'childList' && mutation.addedNodes) {
+        mutation.addedNodes.forEach(node => {
+          if (node === navigator.mediaDevices) {
+            interceptGetUserMedia();
+          }
+        });
+      }
+    }
+  });
+
+  function interceptSpeechRecognition() {
+    if (!window.SpeechRecognition && !window.webkitSpeechRecognition) {
+      return;
+    }
+
+    const OriginalSpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+    const SpeechRecognitionWrapper = function(...args) {
+      const recognizer = new OriginalSpeechRecognition(...args);
+      const originalStart = recognizer.start.bind(recognizer);
+
+      recognizer.start = function() {
+        requestMediaPermissions({ audio: true }).then(granted => {
+          if (granted) {
+            originalStart();
+          } else {
+            const errorEvent = new SpeechRecognitionErrorEvent('error');
+            errorEvent.error = 'not-allowed'; // This is the standard error for permission denial.
+            recognizer.dispatchEvent(errorEvent);
+          }
+        });
+      };
+
+      return recognizer;
+    };
+
+    SpeechRecognitionWrapper.prototype = OriginalSpeechRecognition.prototype;
+    SpeechRecognitionWrapper.prototype.constructor = SpeechRecognitionWrapper;
+
+    if (window.SpeechRecognition) {
+      window.SpeechRecognition = SpeechRecognitionWrapper;
+    }
+    if (window.webkitSpeechRecognition) {
+      window.webkitSpeechRecognition = SpeechRecognitionWrapper;
+    }
+  }
+
+  interceptSpeechRecognition();
+
+  window.addEventListener('message', function(event) {
+    if (event.data) {
+      if (event.data.type === 'resolveMediaPermission') {
+        const { promiseId, granted } = event.data;
+        if (pendingMediaResolvers[promiseId]) {
+          pendingMediaResolvers[promiseId](granted);
+        }
+      }
+    }
+  });
+
+})();</script><script ws-interception-config="{&quot;parentOrigin&quot;:&quot;https://gemini.google.com&quot;,&quot;proxiedDomains&quot;:[]}" data-bard-client-injected="true">(function(){'use strict';var u=typeof Object.defineProperties=="function"?Object.defineProperty:function(b,d,e){if(b==Array.prototype||b==Object.prototype)return b;b[d]=e.value;return b};function v(b){b=["object"==typeof globalThis&&globalThis,b,"object"==typeof window&&window,"object"==typeof self&&self,"object"==typeof global&&global];for(var d=0;d<b.length;++d){var e=b[d];if(e&&e.Math==Math)return e}throw Error("Cannot find global object");}var w=v(this);
+function y(b,d){if(d)a:{var e=w;b=b.split(".");for(var h=0;h<b.length-1;h++){var k=b[h];if(!(k in e))break a;e=e[k]}b=b[b.length-1];h=e[b];d=d(h);d!=h&&d!=null&&u(e,b,{configurable:!0,writable:!0,value:d})}}function z(b){function d(h){return b.next(h)}function e(h){return b.throw(h)}return new Promise(function(h,k){function m(n){n.done?h(n.value):Promise.resolve(n.value).then(d,e).then(m,k)}m(b.next())})}y("globalThis",function(b){return b||w});/*
+
+ Copyright The Closure Library Authors.
+ SPDX-License-Identifier: Apache-2.0
+*/
+function A(b,d){function e(){}e.prototype=d.prototype;b.i=d.prototype;b.prototype=new e;b.prototype.constructor=b;b.h=function(h,k,m){for(var n=Array(arguments.length-2),p=2;p<arguments.length;p++)n[p-2]=arguments[p];return d.prototype[k].apply(h,n)}};function B(b,d,e="*"){function h(a){if(typeof a==="string")return F.encode(a).buffer;if(a instanceof ArrayBuffer)return a.slice(0);if(ArrayBuffer.isView(a))return a.buffer.slice(a.byteOffset,a.byteOffset+a.byteLength);throw Error("Invalid data type");}function k(a){a=h(a);var f={type:"send",data:new Uint8Array(a)},g;(g=r)==null||g.postMessage(f,[a])}function m(){if(!r)throw Error("Data port not captured yet.");r.onmessage=a=>{if(a.data.type==="message"){a=new MessageEvent("message",{data:G.decode(a.data.data)});
+let f;(f=c.onmessage)==null||f.call(c,a);c.dispatchEvent(a)}}}function n(){if(!t)throw Error("Control port not captured yet.");t.onmessage=a=>{switch(a.data.type){case "open":l=1;var f=new Event("open"),g;(g=c.onopen)==null||g.call(c,f);c.dispatchEvent(f);q.forEach(H=>{k(H)});q=[];break;case "close":g=a.data;l=3;g=new CloseEvent("close",{code:g.code,reason:g.reason,wasClean:g.wasClean});(f=c.onclose)==null||f.call(c,g);c.dispatchEvent(g);break;case "error":l=3;f=new Event("error");let x;(x=c.onerror)==
+null||x.call(c,f);c.dispatchEvent(f)}}}function p(a){return z(function*(){var f=new MessageChannel;t=f.port1;var g=new MessageChannel;r=g.port1;n();m();window.parent.postMessage({type:"websocket_open",portOrdering:["control","data"],url:b,protocols:a||[],connectionId:I},e,[f.port2,g.port2])}())}var c=Reflect.construct(EventTarget,[],new.target);c.CONNECTING=0;c.OPEN=1;c.CLOSING=2;c.CLOSED=3;c.url=b;c.binaryType="arraybuffer";c.protocol="";c.extensions="";var l=0,t=null,r=null,q=[],F=new TextEncoder,
+G=new TextDecoder;c.onopen=null;c.onmessage=null;c.onclose=null;c.onerror=null;Object.defineProperty(c,"readyState",{get:()=>l,enumerable:!0,configurable:!0});Object.defineProperty(c,"bufferedAmount",{get:()=>{var a=0;q.forEach(f=>{a+=typeof f==="string"?f.length:f.byteLength});return a},enumerable:!0,configurable:!0});var I=function(){var a;return((a=globalThis.crypto)==null?0:a.randomUUID)?globalThis.crypto.randomUUID():"xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g,f=>{var g=Math.random()*
+16|0;return(f==="x"?g:g&3|8).toString(16)})}();c.send=a=>{if(l===1)a instanceof Blob?a.arrayBuffer().then(f=>{k(f)}):k(a);else if(l===0)if(typeof a==="string")q.push(a);else if(a instanceof ArrayBuffer||ArrayBuffer.isView(a))q.push(h(a));else throw Error("Sending Blob is not supported before the connection is open.");else console.debug("WebSocket send called in CLOSING or CLOSED state; ignored.")};c.close=(a=1E3,f="")=>{if(l!==2&&l!==3){l=2;a={type:"close",code:a,reason:f,wasClean:a===1E3};var g;
+(g=t)==null||g.postMessage(a)}};Promise.resolve().then(()=>p(d));return c}A(B,EventTarget);var C=document.currentScript,D=C==null?void 0:C.getAttribute("ws-interception-config");if(!D)throw Error("WebSocket Interceptor: Missing ws-interception-config attribute in the script tag.");var E=JSON.parse(D);if(!E.parentOrigin||typeof E.parentOrigin!=="string")throw Error("WebSocket Interceptor: Invalid parentOrigin in ws-interception-config");
+(function(b){var d=Object.getOwnPropertyDescriptor(window,"WebSocket");if(!d||d.writable||d.configurable)d=Object.assign(function(e,h){try{let k=(new URL(e)).hostname;if(b.proxiedDomains.some(m=>k===m||k.endsWith(`.${m}`)))return new B(e,h,b.parentOrigin)}catch(k){throw window.parent.postMessage({type:"websocket_blocked",url:e,reason:"blocked_invalid_url"},b.parentOrigin),new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");}window.parent.postMessage({type:"websocket_blocked",
+url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");},{CONNECTING:0,OPEN:1,CLOSING:2,CLOSED:3}),Object.defineProperty(window,"WebSocket",{value:d,writable:!1,configurable:!1})})({proxiedDomains:E.proxiedDomains||[],parentOrigin:E.parentOrigin});}).call(this);
+</script><script data-bard-client-injected="true">((function(modelInformation) {
+  const originalFetch = window.fetch;
+  // TODO: b/421908508 - Move these out of the script and match all generative AI model calls.
+  let googleLlmBaseApiUrls = [
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':streamGenerateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predict',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predictLongRunning',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageEditModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageTransformModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predict',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predictLongRunning',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.ttsModelName + ':generateContent',
+  ];
+  modelInformation.deprecatedTextModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+    );
+  });
+  modelInformation.deprecatedImageModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predict',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predictLongRunning',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+  modelInformation.deprecatedGenerateImageModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+  modelInformation.deprecatedImageTransformModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+
+  const pendingFetchResolvers = {};
+  let nextPromiseId = 0;
+
+  function handleStringInput(input, optionsArgument) {
+    const actualUrl = input;
+    const fetchCallArgs = [actualUrl, optionsArgument];
+    const effectiveOptions = optionsArgument || {};
+    const bodyForApiKeyCheck = effectiveOptions.body;
+    const bodyForPostMessage = effectiveOptions.body;
+    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
+  }
+
+  function handleRequestInput(input, optionsArgument) {
+    const actualUrl = input.url;
+    const fetchCallArgs = [input, optionsArgument];
+    const effectiveOptions = { method: input.method, headers: new Headers(input.headers) };
+    let bodyForApiKeyCheck;
+    let bodyForPostMessage;
+
+    if (optionsArgument) {
+      if (optionsArgument.method) effectiveOptions.method = optionsArgument.method;
+      if (optionsArgument.headers) effectiveOptions.headers = new Headers(optionsArgument.headers);
+      if ('body' in optionsArgument) {
+        bodyForApiKeyCheck = optionsArgument.body;
+        bodyForPostMessage = optionsArgument.body;
+      } else {
+        bodyForApiKeyCheck = undefined;
+        bodyForPostMessage = input.body;
+      }
+    } else {
+      bodyForApiKeyCheck = undefined;
+      bodyForPostMessage = input.body;
+    }
+    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
+  }
+
+  window.fetch = function(input, optionsArgument) {
+    let actualUrl;
+    let fetchCallArgs;
+    let effectiveOptions = {};
+    let bodyForApiKeyCheck;
+    let bodyForPostMessage;
+
+    if (typeof input === 'string') {
+      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleStringInput(input, optionsArgument));
+    } else if (input instanceof Request) {
+      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleRequestInput(input, optionsArgument));
+    } else {
+      return originalFetch.apply(window, [input, optionsArgument]);
+    }
+
+    effectiveOptions.method = effectiveOptions.method || 'GET';
+    if (!effectiveOptions.headers) {
+      effectiveOptions.headers = new Headers();
+    }
+
+
+    if (typeof actualUrl === 'string' && googleLlmBaseApiUrls.some((url) => actualUrl.startsWith(url))) {
+      let apiKeyIsNull = true;
+
+      const regex = new RegExp("models/([^:]+)");
+      const modelNameMatch = actualUrl.match(regex);
+      const modelName = modelNameMatch ? modelNameMatch[1] : 'unspecified';
+
+
+      try {
+        const urlObject = new URL(actualUrl);  // Use URL object for robust parsing
+        const apiKeyParam = urlObject.searchParams.get('key');
+        if (apiKeyParam) {
+          apiKeyIsNull = false;
+        }
+      } catch (e) {
+        // Continue checks even if URL parsing fails
+      }
+
+      if (apiKeyIsNull && effectiveOptions.headers) {
+        const h = new Headers(effectiveOptions.headers);
+        const apiKeyHeaderValue = h.get('X-API-Key') || h.get('x-api-key');
+        if (apiKeyHeaderValue) {
+          apiKeyIsNull = false;
+          return originalFetch.apply(window, fetchCallArgs);
+        }
+      }
+
+      if (apiKeyIsNull && effectiveOptions.method && ['POST', 'PUT', 'PATCH'].includes(effectiveOptions.method.toUpperCase()) && typeof bodyForApiKeyCheck === 'string') {
+        try {
+          const bodyData = JSON.parse(bodyForApiKeyCheck);
+          if (bodyData && bodyData.apiKey) {
+            apiKeyIsNull = false;
+            return originalFetch.apply(window, fetchCallArgs);
+          }
+        } catch (e) {
+          // Ignore JSON parsing errors
+        }
+      }
+
+      if(apiKeyIsNull) {
+        const promiseId = nextPromiseId++;
+        const promise = new Promise((resolve) => {
+          pendingFetchResolvers[promiseId] = (resolvedResponse) => {
+            delete pendingFetchResolvers[promiseId];
+            resolve(resolvedResponse);
+          };
+        });
+
+        let serializedBodyForPostMessage;
+        if (typeof bodyForPostMessage === 'string' || bodyForPostMessage == null) {
+            serializedBodyForPostMessage = bodyForPostMessage;
+        } else if (bodyForPostMessage instanceof ReadableStream) {
+            serializedBodyForPostMessage = null;
+        } else {
+            try {
+                serializedBodyForPostMessage = JSON.stringify(bodyForPostMessage);
+            } catch (e) {
+                serializedBodyForPostMessage = null;
+            }
+        }
+
+        const messageOptions = {
+            method: effectiveOptions.method,
+            headers: Object.fromEntries(new Headers(effectiveOptions.headers).entries()),
+            body: serializedBodyForPostMessage
+        };
+
+        window.parent.postMessage({
+          type: 'requestFetch',
+          url: actualUrl,
+          modelName: modelName,
+          options: messageOptions,
+          promiseId: promiseId,
+        }, '*');
+
+        return promise;
+      }
+      return originalFetch.apply(window, fetchCallArgs);
+    }
+    return originalFetch.apply(window, fetchCallArgs);
+  };
+
+  window.addEventListener('message', function(event) {
+    if (event.data && event.data.type === 'resolveFetch') {
+      const { promiseId, response } = event.data;
+      if (pendingFetchResolvers[promiseId]) {
+        try {
+          const reconstructedResponse = new Response(response.body, {
+            status: response.status,
+            statusText: response.statusText,
+            headers: new Headers(response.headers),
+          });
+          pendingFetchResolvers[promiseId](reconstructedResponse);
+        } catch (error) {
+          pendingFetchResolvers[promiseId](new Response(null, { status: 500, statusText: "Interceptor Response Reconstruction Error" }));
+        }
+      }
+    }
+  });
+
+}))({"textModelName":"gemini-3.5-flash-lite","imageModelName":"imagen-4.0-generate-001","imageEditModelName":"gemini-3.1-flash-image","imageTransformModelName":"gemini-3-pro-image","videoModelName":"veo-2.0-generate-001","ttsModelName":"gemini-2.5-flash-preview-tts","deprecatedTextModelNames":["gemini-2.0-flash","gemini-2.5-flash","gemini-2.5-flash-preview-04-17","gemini-2.5-flash-preview-05-20","gemini-2.5-flash-preview-09-2025","gemini-3-flash-preview","gemini-3.8-flash"],"deprecatedImageModelNames":["imagen-3.0-generate-001","imagen-3.0-generate-002"],"deprecatedGenerateImageModelNames":["gemini-2.5-flash-image-preview","gemini-2.5-flash-image","gemini-3.1-flash-image-preview"],"deprecatedImageTransformModelNames":["gemini-3-pro-image-preview-11-2025"]})</script><script data-bard-client-injected="true">(function() {
+  const OVERLAY_SELECTOR =
+    'dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="combobox"]';
+
+  function isVisibleOverlay(element) {
+    if (element.closest('[hidden], [aria-hidden="true"], [inert]')) {
+      return false;
+    }
+    if (window.getComputedStyle(element).visibility === 'hidden') {
+      return false;
+    }
+    for (let cur = element; cur; cur = cur.parentElement) {
+      if (window.getComputedStyle(cur).display === 'none') {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function hasOpenOverlay() {
+    const candidates = document.querySelectorAll(OVERLAY_SELECTOR);
+    for (let i = 0; i < candidates.length; i++) {
+      if (isVisibleOverlay(candidates[i])) {
+        return true;
+      }
+    }
+    try {
+      if (document.querySelector('[popover]:popover-open')) {
+        return true;
+      }
+    } catch (e) {
+      // Ignore engines that do not support :popover-open.
+    }
+    return false;
+  }
+
+  function isNonEmptySearchInput(target) {
+    return (
+      Boolean(target) &&
+      target.tagName === 'INPUT' &&
+      typeof target.type === 'string' &&
+      target.type.toLowerCase() === 'search' &&
+      typeof target.value === 'string' &&
+      target.value.length > 0
+    );
+  }
+
+  function shouldIgnoreEscape(event) {
+    return (
+      event.key !== 'Escape' ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey ||
+      event.isComposing ||
+      event.repeat ||
+      event.keyCode === 229 ||
+      isNonEmptySearchInput(event.target)
+    );
+  }
+
+  let shouldIgnoreCaptureState = false;
+
+  window.addEventListener(
+    'keydown',
+    function(event) {
+      if (event.key === 'Escape') {
+        shouldIgnoreCaptureState =
+          hasOpenOverlay() || isNonEmptySearchInput(event.target);
+      }
+    },
+    {capture: true},
+  );
+
+  window.addEventListener('keydown', function(event) {
+    if (
+      shouldIgnoreEscape(event) ||
+      event.defaultPrevented ||
+      shouldIgnoreCaptureState
+    ) {
+      return;
+    }
+    const wasBlockedOnCapture = shouldIgnoreCaptureState;
+    queueMicrotask(function() {
+      if (event.defaultPrevented || wasBlockedOnCapture) {
+        return;
+      }
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage({'type': 'escapeKey'}, '*');
+      }
+    });
+  });
+})();</script><script data-bard-client-injected="true">(function() {
+  function normalizeSlug(str) {
+    try {
+      return str
+        .trim()
+        .toLowerCase()
+        .replace(/[^p{L}p{N}s_-]/gu, '')
+        .replace(/s+/g, '-');
+    } catch (e) {
+      return str
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9s_-]/g, '')
+        .replace(/s+/g, '-');
+    }
+  }
+
+  function findTargetElement(hash) {
+    if (!hash || hash === '#') {
+      return null;
+    }
+    const rawId = hash.startsWith('#') ? hash.slice(1) : hash;
+    let decodedId = rawId;
+    try {
+      decodedId = decodeURIComponent(rawId);
+    } catch (e) {
+      // Ignore URI malformed errors.
+    }
+
+    // 1. Direct ID match (raw and decoded).
+    let target = document.getElementById(rawId) || document.getElementById(decodedId);
+    if (target) {
+      return target;
+    }
+
+    // 2. Name attribute match (<a name="...">).
+    try {
+      if (typeof CSS !== 'undefined' && CSS.escape) {
+        target =
+          document.querySelector('[name="' + CSS.escape(rawId) + '"]') ||
+          document.querySelector('[name="' + CSS.escape(decodedId) + '"]');
+      } else {
+        const namedElements = document.getElementsByName(rawId);
+        if (namedElements && namedElements.length > 0) {
+          return namedElements[0];
+        }
+      }
+    } catch (e) {
+      // Ignore querySelector syntax errors.
+    }
+    if (target) {
+      return target;
+    }
+
+    // 3. Match heading text by slug (for Markdown TOCs where headings lack explicit IDs).
+    const targetSlug = normalizeSlug(decodedId);
+    if (targetSlug) {
+      for (const heading of document.querySelectorAll('h1, h2, h3, h4, h5, h6')) {
+        if (normalizeSlug(heading.textContent || '') === targetSlug) {
+          return heading;
+        }
+      }
+    }
+
+    return null;
+  }
+
+  document.addEventListener('click', function(event) {
+    const target = event.target;
+    const anchor = target && typeof target.closest === 'function' ? target.closest('a') : null;
+    if (!anchor) {
+      return;
+    }
+
+    const href = anchor.getAttribute('href');
+    if (
+      !href ||
+      href.trim().toLowerCase().startsWith('javascript:') ||
+      anchor.hasAttribute('download')
+    ) {
+      return;
+    }
+
+    // Check if the link is an in-page hash / anchor link.
+    if (href.startsWith('#')) {
+      event.preventDefault();
+      const targetElement = findTargetElement(href);
+      if (targetElement) {
+        targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
+      }
+      return;
+    }
+
+    // Check if the URL has the same origin/pathname but with a hash.
+    try {
+      const url = new URL(anchor.href, window.location.href);
+      if (
+        url.hash &&
+        url.origin === window.location.origin &&
+        url.pathname === window.location.pathname
+      ) {
+        event.preventDefault();
+        const targetElement = findTargetElement(url.hash);
+        if (targetElement) {
+          targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
+        }
+        return;
+      }
+    } catch (e) {
+      // Fall through if URL parsing fails.
+    }
+
+    // For all external or full navigation links, prevent iframe-level navigation
+    // (which breaks in AGSA WebView or sandboxed iframes) and ensure they open
+    // safely in a new tab/window.
+    if (anchor.target !== '_blank') {
+      event.preventDefault();
+      window.open(anchor.href, '_blank', 'noopener,noreferrer');
+    }
+  }, {capture: true});
+})();</script><script data-bard-client-injected="true">(function(){'use strict';function a(){window.parent.postMessage({type:"interaction"},"*")}window.addEventListener("click",a,{capture:!0,passive:!0});window.addEventListener("touchstart",a,{capture:!0,passive:!0});window.addEventListener("keydown",a,{capture:!0,passive:!0});}).call(this);
+</script><script data-bard-client-injected="true">(function() {
+  const originalConsoleLog = console.log;
+  const originalConsoleError = console.error;
+
+    /**
+   * Normalizes an error event or a promise rejection reason into a structured error object.
+   * @param {*} errorEventOrReason The error object or reason.
+   * @return {object} Structured error data { message, name, stack }.
+   */
+  function getErrorObject(errorEventOrReason) {
+    if (errorEventOrReason instanceof Error) {
+      return {
+        message: errorEventOrReason.message,
+        name: errorEventOrReason.name,
+        stack: errorEventOrReason.stack,
+      };
+    }
+    // Fallback for non-Error objects.
+    try {
+      return {
+        message: JSON.stringify(errorEventOrReason),
+        name: 'UnknownErrorType',
+        stack: null,
+      };
+    } catch (e) {
+      return {
+        message: String(errorEventOrReason),
+        name: 'UnknownErrorTypeNonStringifiable',
+        stack: null,
+      };
+    }
+  }
+
+  /**
+   * Converts an array of arguments (from log/error) into a single string.
+   * Handles Error objects specially to include their message and stack.
+   * @param {Array<*>} args - Arguments passed to console methods.
+   * @return {string} A string representation of the arguments.
+   */
+  function stringifyArgs(args) {
+    return args
+      .map((arg) => {
+        if (arg instanceof Error) {
+          const {message, stack} = arg;
+          return `Error: ${message}${stack ? ('\nStack: ' + stack) : ''}`;
+        }
+        if (typeof arg === 'object' && arg !== null) {
+          try {
+            return JSON.stringify(arg);
+          } catch (error) {
+            return '[Circular Object]';
+          }
+        } else {
+          return String(arg);
+        }
+      })
+      .join(' ');
+  }
+
+  console.log = function(...args) {
+    const logString = stringifyArgs(args);
+    window.parent.postMessage({ type: 'log', message: logString }, '*');
+    originalConsoleLog.apply(console, args);
+  };
+
+  console.error = function(...args) {
+    let errorData;
+    if (args.length > 0 && args[0] instanceof Error) {
+      const err = args[0];
+      // If the first arg is an Error, capture its details.
+      errorData = {
+        type: 'error',
+        source: 'CONSOLE_ERROR',
+        ...getErrorObject(err),
+        rawArgsString: stringifyArgs(args.slice(1)),
+        timestamp: new Date().toISOString(),
+      };
+    } else {
+      // If not an Error object, treat all args as a general error message.
+      errorData = {
+        type: 'error',
+        source: 'CONSOLE_ERROR',
+        message: stringifyArgs(args),
+        name: 'ConsoleLoggedError',
+        stack: null,
+        timestamp: new Date().toISOString(),
+      };
+    }
+    window.parent.postMessage(errorData, '*');
+    originalConsoleError.apply(console, args);
+  };
+
+  // Listen for global unhandled synchronous errors.
+  window.addEventListener('error', function(event) {
+    const errorDetails = event.error ? getErrorObject(event.error) : {
+      message: event.message,
+      name: 'GlobalError',
+      stack: null,
+      filename: event.filename,
+      lineno: event.lineno,
+      colno: event.colno,
+    };
+
+    window.parent.postMessage({
+      type: 'error',
+      source: 'global',
+      ...errorDetails,
+      message: errorDetails.message || event.message,
+      timestamp: new Date().toISOString(),
+    }, '*');
+  });
+
+  // Listen for unhandled promise rejections (asynchronous errors).
+  window.addEventListener('unhandledrejection', function(event) {
+    const errorDetails = getErrorObject(event.reason);
+
+    window.parent.postMessage({
+      type: 'error',
+      source: 'unhandledrejection',
+      ...errorDetails,
+      message: errorDetails.message || 'Unhandled Promise Rejection',
+      timestamp: new Date().toISOString(),
+    }, '*');
+  });
+
+})();</script>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Kas Keuangan - BARETI FC</title>
+    <!-- Tailwind CSS via CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Google Fonts: Inter -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&amp;display=swap" rel="stylesheet">
+    <!-- Lucide Icons via CDN -->
+    <script src="https://unpkg.com/lucide@latest" crossorigin="anonymous"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    fontFamily: {
+                        sans: ['Inter', 'sans-serif'],
+                    },
+                    colors: {
+                        bareti: {
+                            50: '#fef2f2',
+                            100: '#fee2e2',
+                            600: '#dc2626',
+                            700: '#B71C1C',
+                            800: '#991b1b',
+                            900: '#8B0000',
+                            950: '#5c0000',
+                        }
+                    }
+                }
+            }
+        }
+    </script>
+    <style>
+        /* Pengaturan dasar */
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #f3f4f6;
+            color: #1f2937;
+        }
+
+        /* Canvas tanda tangan agar tidak ikut ter-scroll saat menggambar di HP */
+        .signature-canvas {
+            touch-action: none;
+            cursor: crosshair;
+            background-image: radial-gradient(#e5e7eb 1px, transparent 1px);
+            background-size: 16px 16px;
+        }
+
+        /* Khusus tampilan cetak PDF (A4) */
+        @media print {
+            @page {
+                size: A4 portrait;
+                margin: 14mm 14mm 16mm 14mm;
+            }
+            body {
+                background-color: #ffffff !important;
+                color: #000000 !important;
+                -webkit-print-color-adjust: exact !important;
+                print-color-adjust: exact !important;
+            }
+            .no-print {
+                display: none !important;
+            }
+            .print-only {
+                display: block !important;
+            }
+            .print-card {
+                box-shadow: none !important;
+                border: 1px solid #d1d5db !important;
+                border-radius: 6px !important;
+            }
+        }
+
+        /* Sembunyikan elemen khusus cetak di layar biasa */
+        .print-only {
+            display: none;
+        }
+
+        /* Animasi notifikasi toast */
+        @keyframes slideIn {
+            from { transform: translateY(100%); opacity: 0; }
+            to { transform: translateY(0); opacity: 1; }
+        }
+        .toast-anim {
+            animation: slideIn 0.25s ease-out forwards;
+        }
+    </style>
+<style>*, ::before, ::after{--tw-border-spacing-x:0;--tw-border-spacing-y:0;--tw-translate-x:0;--tw-translate-y:0;--tw-rotate:0;--tw-skew-x:0;--tw-skew-y:0;--tw-scale-x:1;--tw-scale-y:1;--tw-pan-x: ;--tw-pan-y: ;--tw-pinch-zoom: ;--tw-scroll-snap-strictness:proximity;--tw-gradient-from-position: ;--tw-gradient-via-position: ;--tw-gradient-to-position: ;--tw-ordinal: ;--tw-slashed-zero: ;--tw-numeric-figure: ;--tw-numeric-spacing: ;--tw-numeric-fraction: ;--tw-ring-inset: ;--tw-ring-offset-width:0px;--tw-ring-offset-color:#fff;--tw-ring-color:rgb(59 130 246 / 0.5);--tw-ring-offset-shadow:0 0 #0000;--tw-ring-shadow:0 0 #0000;--tw-shadow:0 0 #0000;--tw-shadow-colored:0 0 #0000;--tw-blur: ;--tw-brightness: ;--tw-contrast: ;--tw-grayscale: ;--tw-hue-rotate: ;--tw-invert: ;--tw-saturate: ;--tw-sepia: ;--tw-drop-shadow: ;--tw-backdrop-blur: ;--tw-backdrop-brightness: ;--tw-backdrop-contrast: ;--tw-backdrop-grayscale: ;--tw-backdrop-hue-rotate: ;--tw-backdrop-invert: ;--tw-backdrop-opacity: ;--tw-backdrop-saturate: ;--tw-backdrop-sepia: ;--tw-contain-size: ;--tw-contain-layout: ;--tw-contain-paint: ;--tw-contain-style: }::backdrop{--tw-border-spacing-x:0;--tw-border-spacing-y:0;--tw-translate-x:0;--tw-translate-y:0;--tw-rotate:0;--tw-skew-x:0;--tw-skew-y:0;--tw-scale-x:1;--tw-scale-y:1;--tw-pan-x: ;--tw-pan-y: ;--tw-pinch-zoom: ;--tw-scroll-snap-strictness:proximity;--tw-gradient-from-position: ;--tw-gradient-via-position: ;--tw-gradient-to-position: ;--tw-ordinal: ;--tw-slashed-zero: ;--tw-numeric-figure: ;--tw-numeric-spacing: ;--tw-numeric-fraction: ;--tw-ring-inset: ;--tw-ring-offset-width:0px;--tw-ring-offset-color:#fff;--tw-ring-color:rgb(59 130 246 / 0.5);--tw-ring-offset-shadow:0 0 #0000;--tw-ring-shadow:0 0 #0000;--tw-shadow:0 0 #0000;--tw-shadow-colored:0 0 #0000;--tw-blur: ;--tw-brightness: ;--tw-contrast: ;--tw-grayscale: ;--tw-hue-rotate: ;--tw-invert: ;--tw-saturate: ;--tw-sepia: ;--tw-drop-shadow: ;--tw-backdrop-blur: ;--tw-backdrop-brightness: ;--tw-backdrop-contrast: ;--tw-backdrop-grayscale: ;--tw-backdrop-hue-rotate: ;--tw-backdrop-invert: ;--tw-backdrop-opacity: ;--tw-backdrop-saturate: ;--tw-backdrop-sepia: ;--tw-contain-size: ;--tw-contain-layout: ;--tw-contain-paint: ;--tw-contain-style: }/* ! tailwindcss v3.4.17 | MIT License | https://tailwindcss.com */*,::after,::before{box-sizing:border-box;border-width:0;border-style:solid;border-color:#e5e7eb}::after,::before{--tw-content:''}:host,html{line-height:1.5;-webkit-text-size-adjust:100%;-moz-tab-size:4;tab-size:4;font-family:Inter, sans-serif;font-feature-settings:normal;font-variation-settings:normal;-webkit-tap-highlight-color:transparent}body{margin:0;line-height:inherit}hr{height:0;color:inherit;border-top-width:1px}abbr:where([title]){-webkit-text-decoration:underline dotted;text-decoration:underline dotted}h1,h2,h3,h4,h5,h6{font-size:inherit;font-weight:inherit}a{color:inherit;text-decoration:inherit}b,strong{font-weight:bolder}code,kbd,pre,samp{font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;font-feature-settings:normal;font-variation-settings:normal;font-size:1em}small{font-size:80%}sub,sup{font-size:75%;line-height:0;position:relative;vertical-align:baseline}sub{bottom:-.25em}sup{top:-.5em}table{text-indent:0;border-color:inherit;border-collapse:collapse}button,input,optgroup,select,textarea{font-family:inherit;font-feature-settings:inherit;font-variation-settings:inherit;font-size:100%;font-weight:inherit;line-height:inherit;letter-spacing:inherit;color:inherit;margin:0;padding:0}button,select{text-transform:none}button,input:where([type=button]),input:where([type=reset]),input:where([type=submit]){-webkit-appearance:button;background-color:transparent;background-image:none}:-moz-focusring{outline:auto}:-moz-ui-invalid{box-shadow:none}progress{vertical-align:baseline}::-webkit-inner-spin-button,::-webkit-outer-spin-button{height:auto}[type=search]{-webkit-appearance:textfield;outline-offset:-2px}::-webkit-search-decoration{-webkit-appearance:none}::-webkit-file-upload-button{-webkit-appearance:button;font:inherit}summary{display:list-item}blockquote,dd,dl,figure,h1,h2,h3,h4,h5,h6,hr,p,pre{margin:0}fieldset{margin:0;padding:0}legend{padding:0}menu,ol,ul{list-style:none;margin:0;padding:0}dialog{padding:0}textarea{resize:vertical}input::placeholder,textarea::placeholder{opacity:1;color:#9ca3af}[role=button],button{cursor:pointer}:disabled{cursor:default}audio,canvas,embed,iframe,img,object,svg,video{display:block;vertical-align:middle}img,video{max-width:100%;height:auto}[hidden]:where(:not([hidden=until-found])){display:none}.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0, 0, 0, 0);white-space:nowrap;border-width:0}.pointer-events-none{pointer-events:none}.fixed{position:fixed}.absolute{position:absolute}.relative{position:relative}.sticky{position:sticky}.inset-0{inset:0px}.bottom-0{bottom:0px}.bottom-4{bottom:1rem}.left-0{left:0px}.left-3\.5{left:0.875rem}.right-4{right:1rem}.top-0{top:0px}.top-1\/2{top:50%}.z-10{z-index:10}.z-30{z-index:30}.z-50{z-index:50}.mx-auto{margin-left:auto;margin-right:auto}.my-1{margin-top:0.25rem;margin-bottom:0.25rem}.mb-1{margin-bottom:0.25rem}.mb-1\.5{margin-bottom:0.375rem}.mb-2{margin-bottom:0.5rem}.mb-3{margin-bottom:0.75rem}.mb-5{margin-bottom:1.25rem}.mb-8{margin-bottom:2rem}.mt-0\.5{margin-top:0.125rem}.mt-1{margin-top:0.25rem}.mt-10{margin-top:2.5rem}.mt-2{margin-top:0.5rem}.block{display:block}.flex{display:flex}.inline-flex{display:inline-flex}.grid{display:grid}.hidden{display:none}.h-12{height:3rem}.h-16{height:4rem}.h-20{height:5rem}.h-24{height:6rem}.h-28{height:7rem}.h-3\.5{height:0.875rem}.h-32{height:8rem}.h-4{height:1rem}.h-5{height:1.25rem}.h-6{height:1.5rem}.h-8{height:2rem}.h-full{height:100%}.max-h-20{max-height:5rem}.max-h-\[92vh\]{max-height:92vh}.min-h-screen{min-height:100vh}.w-1\.5{width:0.375rem}.w-10{width:2.5rem}.w-12{width:3rem}.w-16{width:4rem}.w-20{width:5rem}.w-24{width:6rem}.w-28{width:7rem}.w-3\.5{width:0.875rem}.w-4{width:1rem}.w-48{width:12rem}.w-5{width:1.25rem}.w-6{width:1.5rem}.w-8{width:2rem}.w-full{width:100%}.min-w-\[180px\]{min-width:180px}.max-w-3xl{max-width:48rem}.max-w-6xl{max-width:72rem}.max-w-\[160px\]{max-width:160px}.max-w-sm{max-width:24rem}.flex-1{flex:1 1 0%}.flex-shrink-0{flex-shrink:0}.border-collapse{border-collapse:collapse}.-translate-y-1\/2{--tw-translate-y:-50%;transform:translate(var(--tw-translate-x), var(--tw-translate-y)) rotate(var(--tw-rotate)) skewX(var(--tw-skew-x)) skewY(var(--tw-skew-y)) scaleX(var(--tw-scale-x)) scaleY(var(--tw-scale-y))}.cursor-pointer{cursor:pointer}.select-none{-webkit-user-select:none;user-select:none}.break-inside-avoid{break-inside:avoid}.grid-cols-1{grid-template-columns:repeat(1, minmax(0, 1fr))}.grid-cols-2{grid-template-columns:repeat(2, minmax(0, 1fr))}.grid-cols-3{grid-template-columns:repeat(3, minmax(0, 1fr))}.flex-col{flex-direction:column}.flex-wrap{flex-wrap:wrap}.items-start{align-items:flex-start}.items-center{align-items:center}.justify-end{justify-content:flex-end}.justify-center{justify-content:center}.justify-between{justify-content:space-between}.gap-1{gap:0.25rem}.gap-1\.5{gap:0.375rem}.gap-2{gap:0.5rem}.gap-2\.5{gap:0.625rem}.gap-3{gap:0.75rem}.gap-3\.5{gap:0.875rem}.gap-4{gap:1rem}.gap-6{gap:1.5rem}.gap-8{gap:2rem}.space-y-2 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(0.5rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(0.5rem * var(--tw-space-y-reverse))}.space-y-2\.5 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(0.625rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(0.625rem * var(--tw-space-y-reverse))}.space-y-3 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(0.75rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(0.75rem * var(--tw-space-y-reverse))}.space-y-4 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(1rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(1rem * var(--tw-space-y-reverse))}.space-y-6 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(1.5rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(1.5rem * var(--tw-space-y-reverse))}.divide-y > :not([hidden]) ~ :not([hidden]){--tw-divide-y-reverse:0;border-top-width:calc(1px * calc(1 - var(--tw-divide-y-reverse)));border-bottom-width:calc(1px * var(--tw-divide-y-reverse))}.divide-gray-100 > :not([hidden]) ~ :not([hidden]){--tw-divide-opacity:1;border-color:rgb(243 244 246 / var(--tw-divide-opacity, 1))}.self-start{align-self:flex-start}.overflow-hidden{overflow:hidden}.overflow-x-auto{overflow-x:auto}.overflow-y-auto{overflow-y:auto}.whitespace-nowrap{white-space:nowrap}.rounded-2xl{border-radius:1rem}.rounded-full{border-radius:9999px}.rounded-lg{border-radius:0.5rem}.rounded-xl{border-radius:0.75rem}.border{border-width:1px}.border-2{border-width:2px}.border-b{border-bottom-width:1px}.border-b-4{border-bottom-width:4px}.border-t{border-top-width:1px}.border-dashed{border-style:dashed}.border-double{border-style:double}.border-bareti-100{--tw-border-opacity:1;border-color:rgb(254 226 226 / var(--tw-border-opacity, 1))}.border-bareti-800{--tw-border-opacity:1;border-color:rgb(153 27 27 / var(--tw-border-opacity, 1))}.border-emerald-300{--tw-border-opacity:1;border-color:rgb(110 231 183 / var(--tw-border-opacity, 1))}.border-gray-100{--tw-border-opacity:1;border-color:rgb(243 244 246 / var(--tw-border-opacity, 1))}.border-gray-200{--tw-border-opacity:1;border-color:rgb(229 231 235 / var(--tw-border-opacity, 1))}.border-gray-300{--tw-border-opacity:1;border-color:rgb(209 213 219 / var(--tw-border-opacity, 1))}.border-gray-800{--tw-border-opacity:1;border-color:rgb(31 41 55 / var(--tw-border-opacity, 1))}.border-red-200{--tw-border-opacity:1;border-color:rgb(254 202 202 / var(--tw-border-opacity, 1))}.border-red-300{--tw-border-opacity:1;border-color:rgb(252 165 165 / var(--tw-border-opacity, 1))}.border-slate-400{--tw-border-opacity:1;border-color:rgb(148 163 184 / var(--tw-border-opacity, 1))}.border-white\/20{border-color:rgb(255 255 255 / 0.2)}.border-white\/25{border-color:rgb(255 255 255 / 0.25)}.border-emerald-200{--tw-border-opacity:1;border-color:rgb(167 243 208 / var(--tw-border-opacity, 1))}.bg-bareti-50{--tw-bg-opacity:1;background-color:rgb(254 242 242 / var(--tw-bg-opacity, 1))}.bg-bareti-600{--tw-bg-opacity:1;background-color:rgb(220 38 38 / var(--tw-bg-opacity, 1))}.bg-bareti-700{--tw-bg-opacity:1;background-color:rgb(183 28 28 / var(--tw-bg-opacity, 1))}.bg-bareti-800{--tw-bg-opacity:1;background-color:rgb(153 27 27 / var(--tw-bg-opacity, 1))}.bg-black\/60{background-color:rgb(0 0 0 / 0.6)}.bg-emerald-50{--tw-bg-opacity:1;background-color:rgb(236 253 245 / var(--tw-bg-opacity, 1))}.bg-emerald-500{--tw-bg-opacity:1;background-color:rgb(16 185 129 / var(--tw-bg-opacity, 1))}.bg-emerald-600{--tw-bg-opacity:1;background-color:rgb(5 150 105 / var(--tw-bg-opacity, 1))}.bg-gray-100{--tw-bg-opacity:1;background-color:rgb(243 244 246 / var(--tw-bg-opacity, 1))}.bg-gray-100\/80{background-color:rgb(243 244 246 / 0.8)}.bg-gray-50{--tw-bg-opacity:1;background-color:rgb(249 250 251 / var(--tw-bg-opacity, 1))}.bg-gray-50\/70{background-color:rgb(249 250 251 / 0.7)}.bg-red-100{--tw-bg-opacity:1;background-color:rgb(254 226 226 / var(--tw-bg-opacity, 1))}.bg-red-50{--tw-bg-opacity:1;background-color:rgb(254 242 242 / var(--tw-bg-opacity, 1))}.bg-red-600{--tw-bg-opacity:1;background-color:rgb(220 38 38 / var(--tw-bg-opacity, 1))}.bg-slate-100{--tw-bg-opacity:1;background-color:rgb(241 245 249 / var(--tw-bg-opacity, 1))}.bg-slate-800{--tw-bg-opacity:1;background-color:rgb(30 41 59 / var(--tw-bg-opacity, 1))}.bg-slate-900\/70{background-color:rgb(15 23 42 / 0.7)}.bg-white{--tw-bg-opacity:1;background-color:rgb(255 255 255 / var(--tw-bg-opacity, 1))}.bg-white\/10{background-color:rgb(255 255 255 / 0.1)}.bg-white\/15{background-color:rgb(255 255 255 / 0.15)}.bg-white\/20{background-color:rgb(255 255 255 / 0.2)}.bg-gradient-to-br{background-image:linear-gradient(to bottom right, var(--tw-gradient-stops))}.bg-gradient-to-r{background-image:linear-gradient(to right, var(--tw-gradient-stops))}.from-bareti-900{--tw-gradient-from:#8B0000 var(--tw-gradient-from-position);--tw-gradient-to:rgb(139 0 0 / 0) var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from), var(--tw-gradient-to)}.from-slate-900{--tw-gradient-from:#0f172a var(--tw-gradient-from-position);--tw-gradient-to:rgb(15 23 42 / 0) var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from), var(--tw-gradient-to)}.via-bareti-700{--tw-gradient-to:rgb(183 28 28 / 0)  var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from), #B71C1C var(--tw-gradient-via-position), var(--tw-gradient-to)}.to-bareti-900{--tw-gradient-to:#8B0000 var(--tw-gradient-to-position)}.to-slate-800{--tw-gradient-to:#1e293b var(--tw-gradient-to-position)}.object-contain{object-fit:contain}.p-1{padding:0.25rem}.p-1\.5{padding:0.375rem}.p-3{padding:0.75rem}.p-3\.5{padding:0.875rem}.p-4{padding:1rem}.p-5{padding:1.25rem}.px-2\.5{padding-left:0.625rem;padding-right:0.625rem}.px-3{padding-left:0.75rem;padding-right:0.75rem}.px-3\.5{padding-left:0.875rem;padding-right:0.875rem}.px-4{padding-left:1rem;padding-right:1rem}.px-5{padding-left:1.25rem;padding-right:1.25rem}.px-6{padding-left:1.5rem;padding-right:1.5rem}.py-1{padding-top:0.25rem;padding-bottom:0.25rem}.py-12{padding-top:3rem;padding-bottom:3rem}.py-2{padding-top:0.5rem;padding-bottom:0.5rem}.py-2\.5{padding-top:0.625rem;padding-bottom:0.625rem}.py-3{padding-top:0.75rem;padding-bottom:0.75rem}.py-3\.5{padding-top:0.875rem;padding-bottom:0.875rem}.py-4{padding-top:1rem;padding-bottom:1rem}.py-5{padding-top:1.25rem;padding-bottom:1.25rem}.py-0\.5{padding-top:0.125rem;padding-bottom:0.125rem}.pb-0\.5{padding-bottom:0.125rem}.pb-4{padding-bottom:1rem}.pb-6{padding-bottom:1.5rem}.pl-10{padding-left:2.5rem}.pl-2{padding-left:0.5rem}.pr-3\.5{padding-right:0.875rem}.pt-1{padding-top:0.25rem}.pt-2{padding-top:0.5rem}.text-left{text-align:left}.text-center{text-align:center}.text-right{text-align:right}.text-2xl{font-size:1.5rem;line-height:2rem}.text-3xl{font-size:1.875rem;line-height:2.25rem}.text-\[10px\]{font-size:10px}.text-\[11px\]{font-size:11px}.text-base{font-size:1rem;line-height:1.5rem}.text-lg{font-size:1.125rem;line-height:1.75rem}.text-sm{font-size:0.875rem;line-height:1.25rem}.text-xl{font-size:1.25rem;line-height:1.75rem}.text-xs{font-size:0.75rem;line-height:1rem}.font-black{font-weight:900}.font-bold{font-weight:700}.font-extrabold{font-weight:800}.font-medium{font-weight:500}.font-semibold{font-weight:600}.uppercase{text-transform:uppercase}.leading-none{line-height:1}.leading-snug{line-height:1.375}.leading-tight{line-height:1.25}.tracking-wide{letter-spacing:0.025em}.tracking-wider{letter-spacing:0.05em}.text-bareti-700{--tw-text-opacity:1;color:rgb(183 28 28 / var(--tw-text-opacity, 1))}.text-bareti-800{--tw-text-opacity:1;color:rgb(153 27 27 / var(--tw-text-opacity, 1))}.text-bareti-900{--tw-text-opacity:1;color:rgb(139 0 0 / var(--tw-text-opacity, 1))}.text-emerald-600{--tw-text-opacity:1;color:rgb(5 150 105 / var(--tw-text-opacity, 1))}.text-emerald-700{--tw-text-opacity:1;color:rgb(4 120 87 / var(--tw-text-opacity, 1))}.text-emerald-800{--tw-text-opacity:1;color:rgb(6 95 70 / var(--tw-text-opacity, 1))}.text-gray-400{--tw-text-opacity:1;color:rgb(156 163 175 / var(--tw-text-opacity, 1))}.text-gray-500{--tw-text-opacity:1;color:rgb(107 114 128 / var(--tw-text-opacity, 1))}.text-gray-600{--tw-text-opacity:1;color:rgb(75 85 99 / var(--tw-text-opacity, 1))}.text-gray-700{--tw-text-opacity:1;color:rgb(55 65 81 / var(--tw-text-opacity, 1))}.text-gray-800{--tw-text-opacity:1;color:rgb(31 41 55 / var(--tw-text-opacity, 1))}.text-gray-900{--tw-text-opacity:1;color:rgb(17 24 39 / var(--tw-text-opacity, 1))}.text-red-100{--tw-text-opacity:1;color:rgb(254 226 226 / var(--tw-text-opacity, 1))}.text-red-100\/95{color:rgb(254 226 226 / 0.95)}.text-red-200\/90{color:rgb(254 202 202 / 0.9)}.text-red-600{--tw-text-opacity:1;color:rgb(220 38 38 / var(--tw-text-opacity, 1))}.text-red-700{--tw-text-opacity:1;color:rgb(185 28 28 / var(--tw-text-opacity, 1))}.text-red-800{--tw-text-opacity:1;color:rgb(153 27 27 / var(--tw-text-opacity, 1))}.text-slate-300{--tw-text-opacity:1;color:rgb(203 213 225 / var(--tw-text-opacity, 1))}.text-slate-400{--tw-text-opacity:1;color:rgb(148 163 184 / var(--tw-text-opacity, 1))}.text-slate-700{--tw-text-opacity:1;color:rgb(51 65 85 / var(--tw-text-opacity, 1))}.text-slate-900{--tw-text-opacity:1;color:rgb(15 23 42 / var(--tw-text-opacity, 1))}.text-white{--tw-text-opacity:1;color:rgb(255 255 255 / var(--tw-text-opacity, 1))}.text-slate-600{--tw-text-opacity:1;color:rgb(71 85 105 / var(--tw-text-opacity, 1))}.accent-bareti-700{accent-color:#B71C1C}.shadow{--tw-shadow:0 1px 3px 0 rgb(0 0 0 / 0.1), 0 1px 2px -1px rgb(0 0 0 / 0.1);--tw-shadow-colored:0 1px 3px 0 var(--tw-shadow-color), 0 1px 2px -1px var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.shadow-2xl{--tw-shadow:0 25px 50px -12px rgb(0 0 0 / 0.25);--tw-shadow-colored:0 25px 50px -12px var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.shadow-inner{--tw-shadow:inset 0 2px 4px 0 rgb(0 0 0 / 0.05);--tw-shadow-colored:inset 0 2px 4px 0 var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.shadow-lg{--tw-shadow:0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1);--tw-shadow-colored:0 10px 15px -3px var(--tw-shadow-color), 0 4px 6px -4px var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.shadow-md{--tw-shadow:0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1);--tw-shadow-colored:0 4px 6px -1px var(--tw-shadow-color), 0 2px 4px -2px var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.shadow-sm{--tw-shadow:0 1px 2px 0 rgb(0 0 0 / 0.05);--tw-shadow-colored:0 1px 2px 0 var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.outline-none{outline:2px solid transparent;outline-offset:2px}.backdrop-blur-sm{--tw-backdrop-blur:blur(4px);-webkit-backdrop-filter:var(--tw-backdrop-blur) var(--tw-backdrop-brightness) var(--tw-backdrop-contrast) var(--tw-backdrop-grayscale) var(--tw-backdrop-hue-rotate) var(--tw-backdrop-invert) var(--tw-backdrop-opacity) var(--tw-backdrop-saturate) var(--tw-backdrop-sepia);backdrop-filter:var(--tw-backdrop-blur) var(--tw-backdrop-brightness) var(--tw-backdrop-contrast) var(--tw-backdrop-grayscale) var(--tw-backdrop-hue-rotate) var(--tw-backdrop-invert) var(--tw-backdrop-opacity) var(--tw-backdrop-saturate) var(--tw-backdrop-sepia)}.transition{transition-property:color, background-color, border-color, fill, stroke, opacity, box-shadow, transform, filter, -webkit-text-decoration-color, -webkit-backdrop-filter;transition-property:color, background-color, border-color, text-decoration-color, fill, stroke, opacity, box-shadow, transform, filter, backdrop-filter;transition-property:color, background-color, border-color, text-decoration-color, fill, stroke, opacity, box-shadow, transform, filter, backdrop-filter, -webkit-text-decoration-color, -webkit-backdrop-filter;transition-timing-function:cubic-bezier(0.4, 0, 0.2, 1);transition-duration:150ms}.hover\:bg-bareti-800:hover{--tw-bg-opacity:1;background-color:rgb(153 27 27 / var(--tw-bg-opacity, 1))}.hover\:bg-emerald-500:hover{--tw-bg-opacity:1;background-color:rgb(16 185 129 / var(--tw-bg-opacity, 1))}.hover\:bg-gray-100:hover{--tw-bg-opacity:1;background-color:rgb(243 244 246 / var(--tw-bg-opacity, 1))}.hover\:bg-gray-200:hover{--tw-bg-opacity:1;background-color:rgb(229 231 235 / var(--tw-bg-opacity, 1))}.hover\:bg-red-100:hover{--tw-bg-opacity:1;background-color:rgb(254 226 226 / var(--tw-bg-opacity, 1))}.hover\:bg-red-50:hover{--tw-bg-opacity:1;background-color:rgb(254 242 242 / var(--tw-bg-opacity, 1))}.hover\:bg-red-700:hover{--tw-bg-opacity:1;background-color:rgb(185 28 28 / var(--tw-bg-opacity, 1))}.hover\:bg-slate-700:hover{--tw-bg-opacity:1;background-color:rgb(51 65 85 / var(--tw-bg-opacity, 1))}.hover\:bg-slate-900:hover{--tw-bg-opacity:1;background-color:rgb(15 23 42 / var(--tw-bg-opacity, 1))}.hover\:bg-white\/20:hover{background-color:rgb(255 255 255 / 0.2)}.hover\:bg-white\/25:hover{background-color:rgb(255 255 255 / 0.25)}.hover\:bg-white\/30:hover{background-color:rgb(255 255 255 / 0.3)}.hover\:bg-gray-50:hover{--tw-bg-opacity:1;background-color:rgb(249 250 251 / var(--tw-bg-opacity, 1))}.hover\:bg-slate-200:hover{--tw-bg-opacity:1;background-color:rgb(226 232 240 / var(--tw-bg-opacity, 1))}.hover\:underline:hover{-webkit-text-decoration-line:underline;text-decoration-line:underline}.focus\:border-bareti-700:focus{--tw-border-opacity:1;border-color:rgb(183 28 28 / var(--tw-border-opacity, 1))}.focus\:ring-2:focus{--tw-ring-offset-shadow:var(--tw-ring-inset) 0 0 0 var(--tw-ring-offset-width) var(--tw-ring-offset-color);--tw-ring-shadow:var(--tw-ring-inset) 0 0 0 calc(2px + var(--tw-ring-offset-width)) var(--tw-ring-color);box-shadow:var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow, 0 0 #0000)}.focus\:ring-bareti-700:focus{--tw-ring-opacity:1;--tw-ring-color:rgb(183 28 28 / var(--tw-ring-opacity, 1))}.active\:scale-95:active{--tw-scale-x:.95;--tw-scale-y:.95;transform:translate(var(--tw-translate-x), var(--tw-translate-y)) rotate(var(--tw-rotate)) skewX(var(--tw-skew-x)) skewY(var(--tw-skew-y)) scaleX(var(--tw-scale-x)) scaleY(var(--tw-scale-y))}.active\:scale-\[0\.98\]:active{--tw-scale-x:0.98;--tw-scale-y:0.98;transform:translate(var(--tw-translate-x), var(--tw-translate-y)) rotate(var(--tw-rotate)) skewX(var(--tw-skew-x)) skewY(var(--tw-skew-y)) scaleX(var(--tw-scale-x)) scaleY(var(--tw-scale-y))}.peer:checked ~ .peer-checked\:border-emerald-600{--tw-border-opacity:1;border-color:rgb(5 150 105 / var(--tw-border-opacity, 1))}.peer:checked ~ .peer-checked\:border-red-600{--tw-border-opacity:1;border-color:rgb(220 38 38 / var(--tw-border-opacity, 1))}.peer:checked ~ .peer-checked\:bg-emerald-50{--tw-bg-opacity:1;background-color:rgb(236 253 245 / var(--tw-bg-opacity, 1))}.peer:checked ~ .peer-checked\:bg-red-50{--tw-bg-opacity:1;background-color:rgb(254 242 242 / var(--tw-bg-opacity, 1))}.peer:checked ~ .peer-checked\:text-emerald-700{--tw-text-opacity:1;color:rgb(4 120 87 / var(--tw-text-opacity, 1))}.peer:checked ~ .peer-checked\:text-red-700{--tw-text-opacity:1;color:rgb(185 28 28 / var(--tw-text-opacity, 1))}@media (min-width: 640px){.sm\:h-14{height:3.5rem}.sm\:w-14{width:3.5rem}.sm\:grid-cols-2{grid-template-columns:repeat(2, minmax(0, 1fr))}.sm\:flex-row{flex-direction:row}.sm\:items-center{align-items:center}.sm\:justify-start{justify-content:flex-start}.sm\:justify-between{justify-content:space-between}.sm\:self-auto{align-self:auto}.sm\:p-4{padding:1rem}.sm\:px-3\.5{padding-left:0.875rem;padding-right:0.875rem}.sm\:px-4{padding-left:1rem;padding-right:1rem}.sm\:px-6{padding-left:1.5rem;padding-right:1.5rem}.sm\:py-4{padding-top:1rem;padding-bottom:1rem}.sm\:py-6{padding-top:1.5rem;padding-bottom:1.5rem}.sm\:text-left{text-align:left}.sm\:text-2xl{font-size:1.5rem;line-height:2rem}.sm\:text-3xl{font-size:1.875rem;line-height:2.25rem}.sm\:text-base{font-size:1rem;line-height:1.5rem}.sm\:text-sm{font-size:0.875rem;line-height:1.25rem}.sm\:text-xs{font-size:0.75rem;line-height:1rem}}@media (min-width: 768px){.md\:grid-cols-2{grid-template-columns:repeat(2, minmax(0, 1fr))}.md\:grid-cols-3{grid-template-columns:repeat(3, minmax(0, 1fr))}}@media (min-width: 1024px){.lg\:col-span-4{grid-column:span 4 / span 4}.lg\:col-span-8{grid-column:span 8 / span 8}.lg\:grid-cols-12{grid-template-columns:repeat(12, minmax(0, 1fr))}}</style></head>
+<body class="min-h-screen flex flex-col">
+
+    <!-- ==================== HEADER UTAMA (Layar) ==================== -->
+    <header class="no-print bg-gradient-to-r from-bareti-900 via-bareti-700 to-bareti-900 text-white shadow-lg sticky top-0 z-30">
+        <div class="max-w-6xl mx-auto px-4 sm:px-6 py-3 sm:py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <!-- Identitas Klub -->
+            <div class="flex items-center gap-3.5">
+                <div id="headerLogoContainer" class="w-12 h-12 sm:w-14 sm:h-14 flex-shrink-0 flex items-center justify-center bg-white/10 rounded-xl p-1 border border-white/20 shadow-inner">
+        <svg viewBox="0 0 200 220" xmlns="http://www.w3.org/2000/svg" class="w-full h-full">
+            <defs>
+                <linearGradient id="shieldGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                    <stop offset="0%" stop-color="#dc2626"></stop>
+                    <stop offset="50%" stop-color="#B71C1C"></stop>
+                    <stop offset="100%" stop-color="#7f1d1d"></stop>
+                </linearGradient>
+            </defs>
+            <!-- Perisai Luar Putih & Merah -->
+            <path d="M100 6 C140 6 176 22 184 36 C192 92 174 166 100 212 C26 166 8 92 16 36 C24 22 60 6 100 6 Z" fill="#ffffff" stroke="#8B0000" stroke-width="5"></path>
+            <path d="M100 15 C135 15 168 29 175 41 C182 91 166 158 100 201 C34 158 18 91 25 41 C32 29 65 15 100 15 Z" fill="url(#shieldGrad)"></path>
+            <!-- Garis Dalam Tipis -->
+            <path d="M100 64 C122 64 140 72 146 79 C150 112 140 152 100 176 C60 152 50 112 54 79 C60 72 78 64 100 64 Z" fill="none" stroke="#ffffff" stroke-width="2" stroke-opacity="0.85"></path>
+            <!-- Teks BARETI -->
+            <text x="100" y="54" text-anchor="middle" fill="#ffffff" font-family="Inter, Arial, sans-serif" font-weight="900" font-size="30" letter-spacing="2">BARETI</text>
+            <!-- Daun Laurel Kiri -->
+            <g fill="#ffffff">
+                <ellipse cx="44" cy="96" rx="4" ry="9" transform="rotate(-35 44 96)"></ellipse>
+                <ellipse cx="42" cy="116" rx="4" ry="9" transform="rotate(-25 42 116)"></ellipse>
+                <ellipse cx="46" cy="136" rx="4" ry="9" transform="rotate(-12 46 136)"></ellipse>
+                <ellipse cx="56" cy="154" rx="4" ry="9" transform="rotate(15 56 154)"></ellipse>
+                <path d="M62 168 Q38 135 44 88" fill="none" stroke="#ffffff" stroke-width="2.5"></path>
+            </g>
+            <!-- Daun Laurel Kanan -->
+            <g fill="#ffffff">
+                <ellipse cx="156" cy="96" rx="4" ry="9" transform="rotate(35 156 96)"></ellipse>
+                <ellipse cx="158" cy="116" rx="4" ry="9" transform="rotate(25 158 116)"></ellipse>
+                <ellipse cx="154" cy="136" rx="4" ry="9" transform="rotate(12 154 136)"></ellipse>
+                <ellipse cx="144" cy="154" rx="4" ry="9" transform="rotate(-15 144 154)"></ellipse>
+                <path d="M138 168 Q162 135 156 88" fill="none" stroke="#ffffff" stroke-width="2.5"></path>
+            </g>
+            <!-- Monogram IB / B -->
+            <rect x="74" y="92" width="8" height="44" rx="3" fill="#ffffff"></rect>
+            <text x="108" y="136" text-anchor="middle" fill="#ffffff" font-family="Georgia, serif" font-weight="900" font-size="68">B</text>
+            <!-- Teks FC & Cincin -->
+            <text x="100" y="158" text-anchor="middle" fill="#ffffff" font-family="Inter, Arial, sans-serif" font-weight="800" font-size="14" letter-spacing="1.5">FC</text>
+            <g fill="none" stroke="#ffffff" stroke-width="2.2">
+                <circle cx="91" cy="170" r="6"></circle>
+                <circle cx="100" cy="170" r="6"></circle>
+                <circle cx="109" cy="170" r="6"></circle>
+            </g>
+        </svg></div>
+                <div>
+                    <h1 class="text-xl sm:text-2xl font-black tracking-wide leading-tight">BARETI FC</h1>
+                    <p id="headerAddress" class="text-[11px] sm:text-xs text-red-100/95 font-medium leading-snug mt-0.5">Alamat Sekretariat: Rejosari RT 06 RW 03 Jampirejo Timur Temanggung 56215</p>
+                    <p class="text-[10px] sm:text-xs text-red-200/90">Aplikasi Laporan Kas &amp; Keuangan</p>
+                </div>
+            </div>
+
+            <!-- Tombol Aksi Cepat -->
+            <div class="flex flex-wrap items-center gap-2">
+                <button onclick="downloadIndexHtml()" class="inline-flex items-center gap-1.5 bg-slate-900/70 hover:bg-slate-900 text-white text-xs sm:text-sm font-semibold px-3 sm:px-3.5 py-2 rounded-xl border border-white/25 transition active:scale-95" title="Download file index.html untuk dipakai offline">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="download" aria-hidden="true" class="lucide lucide-download w-4 h-4"><path d="M12 15V3"></path><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><path d="m7 10 5 5 5-5"></path></svg>
+                    <span>Download index.html</span>
+                </button>
+                <button onclick="openSettingsModal()" class="inline-flex items-center gap-1.5 bg-white/15 hover:bg-white/25 text-white text-xs sm:text-sm font-semibold px-3 sm:px-3.5 py-2 rounded-xl border border-white/25 transition active:scale-95">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="settings" aria-hidden="true" class="lucide lucide-settings w-4 h-4"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"></path><circle cx="12" cy="12" r="3"></circle></svg>
+                    <span>Pengaturan Laporan</span>
+                </button>
+                <button onclick="shareToWhatsApp()" class="inline-flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs sm:text-sm font-semibold px-3 sm:px-3.5 py-2 rounded-xl shadow transition active:scale-95">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="message-circle" aria-hidden="true" class="lucide lucide-message-circle w-4 h-4"><path d="M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719"></path></svg>
+                    <span>Share WA</span>
+                </button>
+                <button onclick="printReport()" class="inline-flex items-center gap-1.5 bg-white text-bareti-800 hover:bg-red-50 text-xs sm:text-sm font-bold px-3 sm:px-4 py-2 rounded-xl shadow transition active:scale-95">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="printer" aria-hidden="true" class="lucide lucide-printer w-4 h-4"><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"></path><path d="M6 9V3a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v6"></path><rect x="6" y="14" width="12" height="8" rx="1"></rect></svg>
+                    <span>Cetak / PDF</span>
+                </button>
+            </div>
+        </div>
+    </header>
+
+    <!-- ==================== KONTEN UTAMA (Layar) ==================== -->
+    <main class="no-print flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-5 sm:py-6 space-y-6">
+
+        <!-- Bar Filter Bulan & Tahun + Tombol Reset -->
+        <section class="bg-white rounded-2xl shadow-sm border border-gray-200 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div class="flex flex-wrap items-center gap-3">
+                <div class="flex items-center gap-2 text-bareti-800 font-bold text-sm">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="calendar-days" aria-hidden="true" class="lucide lucide-calendar-days w-5 h-5"><path d="M8 2v3"></path><path d="M16 2v3"></path><rect x="3" y="3" width="18" height="18" rx="2"></rect><path d="M3 9h18"></path><path d="M8 13h.01"></path><path d="M12 13h.01"></path><path d="M16 13h.01"></path><path d="M8 17h.01"></path><path d="M12 17h.01"></path><path d="M16 17h.01"></path></svg>
+                    <span>Periode Rekap:</span>
+                </div>
+                <select id="filterMonth" onchange="renderApp()" class="bg-gray-50 border border-gray-300 text-gray-800 text-sm font-semibold rounded-xl px-3 py-2 focus:ring-2 focus:ring-bareti-700 focus:border-bareti-700 outline-none"><option value="0">Januari</option><option value="1">Februari</option><option value="2">Maret</option><option value="3">April</option><option value="4">Mei</option><option value="5">Juni</option><option value="6">Juli</option><option value="7">Agustus</option><option value="8">September</option><option value="9">Oktober</option><option value="10">November</option><option value="11" selected="">Desember</option></select>
+                <select id="filterYear" onchange="renderApp()" class="bg-gray-50 border border-gray-300 text-gray-800 text-sm font-semibold rounded-xl px-3 py-2 focus:ring-2 focus:ring-bareti-700 focus:border-bareti-700 outline-none"><option value="2024">2024</option><option value="2025">2025</option><option value="2026" selected="">2026</option><option value="2027">2027</option><option value="2028">2028</option></select>
+            </div>
+
+            <div class="flex items-center gap-2">
+                <button onclick="openResetConfirm()" class="inline-flex items-center gap-1.5 text-xs font-semibold text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 px-3 py-2 rounded-xl transition">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="trash-2" aria-hidden="true" class="lucide lucide-trash-2 w-3.5 h-3.5"><path d="M10 11v6"></path><path d="M14 11v6"></path><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"></path><path d="M3 6h18"></path><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
+                    <span>Reset / Hapus Semua Data</span>
+                </button>
+            </div>
+        </section>
+
+        <!-- Ringkasan Saldo (Dashboard Cards) -->
+        <section class="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <!-- Total Pemasukan -->
+            <div class="bg-white rounded-2xl shadow-sm border border-gray-200 p-5 flex items-center justify-between relative overflow-hidden">
+                <div class="absolute left-0 top-0 bottom-0 w-1.5 bg-emerald-500"></div>
+                <div class="pl-2">
+                    <p class="text-xs font-bold uppercase tracking-wider text-gray-500">Total Pemasukan</p>
+                    <p id="cardIncome" class="text-2xl sm:text-3xl font-extrabold text-emerald-600 mt-1">Rp 1.500.000</p>
+                    <p id="cardIncomeCount" class="text-xs text-gray-400 mt-1">2 transaksi pemasukan</p>
+                </div>
+                <div class="w-12 h-12 rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center flex-shrink-0">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="trending-up" aria-hidden="true" class="lucide lucide-trending-up w-6 h-6"><path d="M16 7h6v6"></path><path d="m22 7-8.5 8.5-5-5L2 17"></path></svg>
+                </div>
+            </div>
+
+            <!-- Total Pengeluaran -->
+            <div class="bg-white rounded-2xl shadow-sm border border-gray-200 p-5 flex items-center justify-between relative overflow-hidden">
+                <div class="absolute left-0 top-0 bottom-0 w-1.5 bg-red-600"></div>
+                <div class="pl-2">
+                    <p class="text-xs font-bold uppercase tracking-wider text-gray-500">Total Pengeluaran</p>
+                    <p id="cardExpense" class="text-2xl sm:text-3xl font-extrabold text-red-600 mt-1">Rp 850.000</p>
+                    <p id="cardExpenseCount" class="text-xs text-gray-400 mt-1">3 transaksi pengeluaran</p>
+                </div>
+                <div class="w-12 h-12 rounded-2xl bg-red-50 text-red-600 flex items-center justify-center flex-shrink-0">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="trending-down" aria-hidden="true" class="lucide lucide-trending-down w-6 h-6"><path d="M16 17h6v-6"></path><path d="m22 17-8.5-8.5-5 5L2 7"></path></svg>
+                </div>
+            </div>
+
+            <!-- Saldo Akhir / Total Kas -->
+            <div class="bg-gradient-to-br from-slate-900 to-slate-800 rounded-2xl shadow-md p-5 flex items-center justify-between text-white relative overflow-hidden">
+                <div class="absolute left-0 top-0 bottom-0 w-1.5 bg-bareti-600"></div>
+                <div class="pl-2">
+                    <p class="text-xs font-bold uppercase tracking-wider text-slate-300">Saldo Akhir / Total Kas</p>
+                    <p id="cardBalance" class="text-2xl sm:text-3xl font-extrabold text-white mt-1">Rp 650.000</p>
+                    <p id="cardBalanceLabel" class="text-xs text-slate-400 mt-1">Saldo Kas Positif / Surplus</p>
+                </div>
+                <div class="w-12 h-12 rounded-2xl bg-white/10 text-white flex items-center justify-center flex-shrink-0">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="wallet" aria-hidden="true" class="lucide lucide-wallet w-6 h-6"><path d="M19 7V4a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1"></path><path d="M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4"></path></svg>
+                </div>
+            </div>
+        </section>
+
+        <!-- Layout Grid: Form Input & Tabel Riwayat -->
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+
+            <!-- Form Input Transaksi Kas (4 kolom di desktop) -->
+            <section class="lg:col-span-4 bg-white rounded-2xl shadow-sm border border-gray-200 overflow-hidden">
+                <div class="bg-bareti-800 text-white px-5 py-3.5 flex items-center justify-between">
+                    <div class="flex items-center gap-2">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="plus-circle" aria-hidden="true" class="lucide lucide-plus-circle w-5 h-5"><circle cx="12" cy="12" r="10"></circle><path d="M8 12h8"></path><path d="M12 8v8"></path></svg>
+                        <h2 id="formTitle" class="font-bold text-sm sm:text-base">Input Transaksi Kas</h2>
+                    </div>
+                    <button id="cancelEditBtn" onclick="resetForm()" class="hidden text-xs bg-white/20 hover:bg-white/30 px-2.5 py-1 rounded-lg font-medium">
+                        Batal
+                    </button>
+                </div>
+
+                <form id="txForm" onsubmit="handleSaveTransaction(event)" class="p-5 space-y-4">
+                    <input type="hidden" id="editTxId" value="">
+
+                    <!-- Tanggal -->
+                    <div>
+                        <label for="txDate" class="block text-xs font-bold text-gray-600 uppercase tracking-wide mb-1.5">Tanggal Transaksi</label>
+                        <input type="date" id="txDate" required="" class="w-full bg-gray-50 border border-gray-300 rounded-xl px-3.5 py-2.5 text-sm font-medium focus:ring-2 focus:ring-bareti-700 focus:border-bareti-700 outline-none">
+                    </div>
+
+                    <!-- Jenis Transaksi -->
+                    <div>
+                        <label class="block text-xs font-bold text-gray-600 uppercase tracking-wide mb-1.5">Jenis Transaksi</label>
+                        <div class="grid grid-cols-2 gap-2.5">
+                            <label class="cursor-pointer">
+                                <input type="radio" name="txType" value="pemasukan" checked="" class="peer sr-only">
+                                <div class="flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl border-2 border-gray-200 text-gray-600 font-semibold text-sm peer-checked:border-emerald-600 peer-checked:bg-emerald-50 peer-checked:text-emerald-700 transition">
+                                    <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="arrow-down-left" aria-hidden="true" class="lucide lucide-arrow-down-left w-4 h-4"><path d="M17 7 7 17"></path><path d="M17 17H7V7"></path></svg>
+                                    <span>Pemasukan</span>
+                                </div>
+                            </label>
+                            <label class="cursor-pointer">
+                                <input type="radio" name="txType" value="pengeluaran" class="peer sr-only">
+                                <div class="flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl border-2 border-gray-200 text-gray-600 font-semibold text-sm peer-checked:border-red-600 peer-checked:bg-red-50 peer-checked:text-red-700 transition">
+                                    <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="arrow-up-right" aria-hidden="true" class="lucide lucide-arrow-up-right w-4 h-4"><path d="M7 7h10v10"></path><path d="M7 17 17 7"></path></svg>
+                                    <span>Pengeluaran</span>
+                                </div>
+                            </label>
+                        </div>
+                    </div>
+
+                    <!-- Keterangan / Uraian -->
+                    <div>
+                        <label for="txDesc" class="block text-xs font-bold text-gray-600 uppercase tracking-wide mb-1.5">Keterangan / Uraian</label>
+                        <input type="text" id="txDesc" required="" placeholder="Contoh: Iuran bulanan, sewa lapangan, beli bola" class="w-full bg-gray-50 border border-gray-300 rounded-xl px-3.5 py-2.5 text-sm focus:ring-2 focus:ring-bareti-700 focus:border-bareti-700 outline-none">
+                    </div>
+
+                    <!-- Nominal -->
+                    <div>
+                        <label for="txAmount" class="block text-xs font-bold text-gray-600 uppercase tracking-wide mb-1.5">Nominal (Rp)</label>
+                        <div class="relative">
+                            <span class="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-500 font-bold text-sm">Rp</span>
+                            <input type="number" id="txAmount" required="" min="1" step="1" placeholder="100000" class="w-full bg-gray-50 border border-gray-300 rounded-xl pl-10 pr-3.5 py-2.5 text-sm font-bold text-gray-800 focus:ring-2 focus:ring-bareti-700 focus:border-bareti-700 outline-none">
+                        </div>
+                    </div>
+
+                    <!-- Submit Button -->
+                    <button type="submit" id="submitTxBtn" class="w-full bg-bareti-700 hover:bg-bareti-800 text-white font-bold py-3 rounded-xl shadow-md transition active:scale-[0.98] flex items-center justify-center gap-2">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="save" aria-hidden="true" class="lucide lucide-save w-4 h-4"><path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"></path><path d="M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7"></path><path d="M7 3v4a1 1 0 0 0 1 1h7"></path></svg>
+                        <span>Simpan Transaksi</span>
+                    </button>
+                </form>
+            </section>
+
+            <!-- Tabel Riwayat Transaksi Bulanan (8 kolom di desktop) -->
+            <section class="lg:col-span-8 bg-white rounded-2xl shadow-sm border border-gray-200 overflow-hidden">
+                <div class="px-5 py-4 border-b border-gray-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-gray-50/70">
+                    <div>
+                        <h2 class="font-bold text-gray-800 text-base flex items-center gap-2">
+                            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="list" aria-hidden="true" class="lucide lucide-list w-5 h-5 text-bareti-700"><path d="M3 5h.01"></path><path d="M3 12h.01"></path><path d="M3 19h.01"></path><path d="M8 5h13"></path><path d="M8 12h13"></path><path d="M8 19h13"></path></svg>
+                            Riwayat Transaksi Bulanan
+                        </h2>
+                        <p id="tablePeriodLabel" class="text-xs text-gray-500 mt-0.5">Periode: Desember 2026</p>
+                    </div>
+                    <span id="tableCountBadge" class="inline-flex items-center self-start sm:self-auto px-3 py-1 rounded-full text-xs font-bold bg-bareti-50 text-bareti-800 border border-bareti-100">5 Data</span>
+                </div>
+
+                <div class="overflow-x-auto">
+                    <table class="w-full text-left border-collapse">
+                        <thead>
+                            <tr class="bg-gray-100/80 text-gray-600 text-xs uppercase tracking-wider border-b border-gray-200">
+                                <th class="py-3 px-4 font-bold">Tanggal</th>
+                                <th class="py-3 px-4 font-bold">Keterangan</th>
+                                <th class="py-3 px-4 font-bold">Jenis</th>
+                                <th class="py-3 px-4 font-bold text-right">Nominal</th>
+                                <th class="py-3 px-4 font-bold text-center">Aksi</th>
+                            </tr>
+                        </thead>
+                        <tbody id="txTableBody" class="divide-y divide-gray-100 text-sm">
+                    <tr class="hover:bg-gray-50 transition">
+                        <td class="py-3 px-4 whitespace-nowrap font-medium text-gray-600">02/12/2026</td>
+                        <td class="py-3 px-4 text-gray-800 font-medium">Iuran bulanan anggota (20 pemain)</td>
+                        <td class="py-3 px-4 whitespace-nowrap">
+                            <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold border bg-emerald-50 text-emerald-700 border-emerald-200">
+                                Pemasukan
+                            </span>
+                        </td>
+                        <td class="py-3 px-4 whitespace-nowrap text-right font-bold text-emerald-600">
+                            + Rp 1.000.000
+                        </td>
+                        <td class="py-3 px-4 whitespace-nowrap text-center">
+                            <div class="inline-flex items-center gap-1.5">
+                                <button onclick="editTransaction('tx-1')" title="Edit" class="p-1.5 rounded-lg text-slate-600 hover:bg-slate-200 transition">
+                                    <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="pencil" aria-hidden="true" class="lucide lucide-pencil w-4 h-4"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"></path><path d="m15 5 4 4"></path></svg>
+                                </button>
+                                <button onclick="confirmDeleteTransaction('tx-1')" title="Hapus" class="p-1.5 rounded-lg text-red-600 hover:bg-red-100 transition">
+                                    <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="trash-2" aria-hidden="true" class="lucide lucide-trash-2 w-4 h-4"><path d="M10 11v6"></path><path d="M14 11v6"></path><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"></path><path d="M3 6h18"></path><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
+                                </button>
+                            </div>
+                        </td>
+                    </tr>
+                    <tr class="hover:bg-gray-50 transition">
+                        <td class="py-3 px-4 whitespace-nowrap font-medium text-gray-600">05/12/2026</td>
+                        <td class="py-3 px-4 text-gray-800 font-medium">Sewa lapangan latihan rutin</td>
+                        <td class="py-3 px-4 whitespace-nowrap">
+                            <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold border bg-red-50 text-red-700 border-red-200">
+                                Pengeluaran
+                            </span>
+                        </td>
+                        <td class="py-3 px-4 whitespace-nowrap text-right font-bold text-red-600">
+                            - Rp 350.000
+                        </td>
+                        <td class="py-3 px-4 whitespace-nowrap text-center">
+                            <div class="inline-flex items-center gap-1.5">
+                                <button onclick="editTransaction('tx-2')" title="Edit" class="p-1.5 rounded-lg text-slate-600 hover:bg-slate-200 transition">
+                                    <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="pencil" aria-hidden="true" class="lucide lucide-pencil w-4 h-4"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"></path><path d="m15 5 4 4"></path></svg>
+                                </button>
+                                <button onclick="confirmDeleteTransaction('tx-2')" title="Hapus" class="p-1.5 rounded-lg text-red-600 hover:bg-red-100 transition">
+                                    <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="trash-2" aria-hidden="true" class="lucide lucide-trash-2 w-4 h-4"><path d="M10 11v6"></path><path d="M14 11v6"></path><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"></path><path d="M3 6h18"></path><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
+                                </button>
+                            </div>
+                        </td>
+                    </tr>
+                    <tr class="hover:bg-gray-50 transition">
+                        <td class="py-3 px-4 whitespace-nowrap font-medium text-gray-600">09/12/2026</td>
+                        <td class="py-3 px-4 text-gray-800 font-medium">Beli 2 bola sepak &amp; air mineral latihan</td>
+                        <td class="py-3 px-4 whitespace-nowrap">
+                            <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold border bg-red-50 text-red-700 border-red-200">
+                                Pengeluaran
+                            </span>
+                        </td>
+                        <td class="py-3 px-4 whitespace-nowrap text-right font-bold text-red-600">
+                            - Rp 280.000
+                        </td>
+                        <td class="py-3 px-4 whitespace-nowrap text-center">
+                            <div class="inline-flex items-center gap-1.5">
+                                <button onclick="editTransaction('tx-3')" title="Edit" class="p-1.5 rounded-lg text-slate-600 hover:bg-slate-200 transition">
+                                    <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="pencil" aria-hidden="true" class="lucide lucide-pencil w-4 h-4"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"></path><path d="m15 5 4 4"></path></svg>
+                                </button>
+                                <button onclick="confirmDeleteTransaction('tx-3')" title="Hapus" class="p-1.5 rounded-lg text-red-600 hover:bg-red-100 transition">
+                                    <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="trash-2" aria-hidden="true" class="lucide lucide-trash-2 w-4 h-4"><path d="M10 11v6"></path><path d="M14 11v6"></path><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"></path><path d="M3 6h18"></path><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
+                                </button>
+                            </div>
+                        </td>
+                    </tr>
+                    <tr class="hover:bg-gray-50 transition">
+                        <td class="py-3 px-4 whitespace-nowrap font-medium text-gray-600">14/12/2026</td>
+                        <td class="py-3 px-4 text-gray-800 font-medium">Donasi / Sponsor jersey lokal</td>
+                        <td class="py-3 px-4 whitespace-nowrap">
+                            <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold border bg-emerald-50 text-emerald-700 border-emerald-200">
+                                Pemasukan
+                            </span>
+                        </td>
+                        <td class="py-3 px-4 whitespace-nowrap text-right font-bold text-emerald-600">
+                            + Rp 500.000
+                        </td>
+                        <td class="py-3 px-4 whitespace-nowrap text-center">
+                            <div class="inline-flex items-center gap-1.5">
+                                <button onclick="editTransaction('tx-4')" title="Edit" class="p-1.5 rounded-lg text-slate-600 hover:bg-slate-200 transition">
+                                    <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="pencil" aria-hidden="true" class="lucide lucide-pencil w-4 h-4"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"></path><path d="m15 5 4 4"></path></svg>
+                                </button>
+                                <button onclick="confirmDeleteTransaction('tx-4')" title="Hapus" class="p-1.5 rounded-lg text-red-600 hover:bg-red-100 transition">
+                                    <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="trash-2" aria-hidden="true" class="lucide lucide-trash-2 w-4 h-4"><path d="M10 11v6"></path><path d="M14 11v6"></path><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"></path><path d="M3 6h18"></path><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
+                                </button>
+                            </div>
+                        </td>
+                    </tr>
+                    <tr class="hover:bg-gray-50 transition">
+                        <td class="py-3 px-4 whitespace-nowrap font-medium text-gray-600">18/12/2026</td>
+                        <td class="py-3 px-4 text-gray-800 font-medium">Bayar wasit &amp; konsumsi laga persahabatan</td>
+                        <td class="py-3 px-4 whitespace-nowrap">
+                            <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold border bg-red-50 text-red-700 border-red-200">
+                                Pengeluaran
+                            </span>
+                        </td>
+                        <td class="py-3 px-4 whitespace-nowrap text-right font-bold text-red-600">
+                            - Rp 220.000
+                        </td>
+                        <td class="py-3 px-4 whitespace-nowrap text-center">
+                            <div class="inline-flex items-center gap-1.5">
+                                <button onclick="editTransaction('tx-5')" title="Edit" class="p-1.5 rounded-lg text-slate-600 hover:bg-slate-200 transition">
+                                    <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="pencil" aria-hidden="true" class="lucide lucide-pencil w-4 h-4"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"></path><path d="m15 5 4 4"></path></svg>
+                                </button>
+                                <button onclick="confirmDeleteTransaction('tx-5')" title="Hapus" class="p-1.5 rounded-lg text-red-600 hover:bg-red-100 transition">
+                                    <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="trash-2" aria-hidden="true" class="lucide lucide-trash-2 w-4 h-4"><path d="M10 11v6"></path><path d="M14 11v6"></path><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"></path><path d="M3 6h18"></path><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
+                                </button>
+                            </div>
+                        </td>
+                    </tr></tbody>
+                    </table>
+                </div>
+
+                <!-- Empty state -->
+                <div id="emptyState" class="hidden py-12 px-4 text-center">
+                    <div class="w-16 h-16 mx-auto rounded-full bg-gray-100 text-gray-400 flex items-center justify-center mb-3">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="inbox" aria-hidden="true" class="lucide lucide-inbox w-8 h-8"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"></polyline><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11"></path></svg>
+                    </div>
+                    <p class="font-semibold text-gray-700">Belum ada transaksi pada bulan ini</p>
+                    <p class="text-xs text-gray-500 mt-1">Gunakan formulir di samping untuk menambahkan pemasukan atau pengeluaran.</p>
+                </div>
+            </section>
+        </div>
+
+        <!-- Info Footer Singkat -->
+        <footer class="text-center text-xs text-gray-400 pt-2 pb-6">
+            Data tersimpan otomatis di browser Anda (LocalStorage). Atur tanda tangan &amp; cap digital di menu <strong>Pengaturan Laporan</strong> sebelum mencetak PDF.
+        </footer>
+    </main>
+
+    <!-- ==================== TEMPLATE CETAK PDF RESMI (Hanya tampil saat Print / PDF) ==================== -->
+    <div id="printArea" class="print-only text-gray-900">
+        <!-- Kop Surat -->
+        <div class="flex items-center justify-between border-b-4 border-double border-bareti-800 pb-4 mb-5">
+            <div class="flex items-center gap-4">
+                <div id="printLogoContainer" class="w-20 h-20 flex-shrink-0 flex items-center justify-center">
+        <svg viewBox="0 0 200 220" xmlns="http://www.w3.org/2000/svg" class="w-full h-full">
+            <defs>
+                <linearGradient id="shieldGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                    <stop offset="0%" stop-color="#dc2626"></stop>
+                    <stop offset="50%" stop-color="#B71C1C"></stop>
+                    <stop offset="100%" stop-color="#7f1d1d"></stop>
+                </linearGradient>
+            </defs>
+            <!-- Perisai Luar Putih & Merah -->
+            <path d="M100 6 C140 6 176 22 184 36 C192 92 174 166 100 212 C26 166 8 92 16 36 C24 22 60 6 100 6 Z" fill="#ffffff" stroke="#8B0000" stroke-width="5"></path>
+            <path d="M100 15 C135 15 168 29 175 41 C182 91 166 158 100 201 C34 158 18 91 25 41 C32 29 65 15 100 15 Z" fill="url(#shieldGrad)"></path>
+            <!-- Garis Dalam Tipis -->
+            <path d="M100 64 C122 64 140 72 146 79 C150 112 140 152 100 176 C60 152 50 112 54 79 C60 72 78 64 100 64 Z" fill="none" stroke="#ffffff" stroke-width="2" stroke-opacity="0.85"></path>
+            <!-- Teks BARETI -->
+            <text x="100" y="54" text-anchor="middle" fill="#ffffff" font-family="Inter, Arial, sans-serif" font-weight="900" font-size="30" letter-spacing="2">BARETI</text>
+            <!-- Daun Laurel Kiri -->
+            <g fill="#ffffff">
+                <ellipse cx="44" cy="96" rx="4" ry="9" transform="rotate(-35 44 96)"></ellipse>
+                <ellipse cx="42" cy="116" rx="4" ry="9" transform="rotate(-25 42 116)"></ellipse>
+                <ellipse cx="46" cy="136" rx="4" ry="9" transform="rotate(-12 46 136)"></ellipse>
+                <ellipse cx="56" cy="154" rx="4" ry="9" transform="rotate(15 56 154)"></ellipse>
+                <path d="M62 168 Q38 135 44 88" fill="none" stroke="#ffffff" stroke-width="2.5"></path>
+            </g>
+            <!-- Daun Laurel Kanan -->
+            <g fill="#ffffff">
+                <ellipse cx="156" cy="96" rx="4" ry="9" transform="rotate(35 156 96)"></ellipse>
+                <ellipse cx="158" cy="116" rx="4" ry="9" transform="rotate(25 158 116)"></ellipse>
+                <ellipse cx="154" cy="136" rx="4" ry="9" transform="rotate(12 154 136)"></ellipse>
+                <ellipse cx="144" cy="154" rx="4" ry="9" transform="rotate(-15 144 154)"></ellipse>
+                <path d="M138 168 Q162 135 156 88" fill="none" stroke="#ffffff" stroke-width="2.5"></path>
+            </g>
+            <!-- Monogram IB / B -->
+            <rect x="74" y="92" width="8" height="44" rx="3" fill="#ffffff"></rect>
+            <text x="108" y="136" text-anchor="middle" fill="#ffffff" font-family="Georgia, serif" font-weight="900" font-size="68">B</text>
+            <!-- Teks FC & Cincin -->
+            <text x="100" y="158" text-anchor="middle" fill="#ffffff" font-family="Inter, Arial, sans-serif" font-weight="800" font-size="14" letter-spacing="1.5">FC</text>
+            <g fill="none" stroke="#ffffff" stroke-width="2.2">
+                <circle cx="91" cy="170" r="6"></circle>
+                <circle cx="100" cy="170" r="6"></circle>
+                <circle cx="109" cy="170" r="6"></circle>
+            </g>
+        </svg></div>
+                <div>
+                    <h1 class="text-3xl font-black tracking-wide text-bareti-900 leading-none">BARETI FC</h1>
+                    <p id="printAddress" class="text-xs font-medium text-gray-700 mt-1">Alamat Sekretariat: Rejosari RT 06 RW 03 Jampirejo Timur Temanggung 56215</p>
+                    <p class="text-sm font-bold text-gray-800 mt-1 uppercase tracking-wider">Laporan Kas &amp; Keuangan Bulanan</p>
+                    <p id="printPeriodSubtitle" class="text-xs text-gray-600 mt-0.5">Periode: -</p>
+                </div>
+            </div>
+            <div class="text-right text-xs text-gray-600">
+                <p class="font-bold text-gray-800">DOKUMEN RESMI</p>
+                <p id="printGeneratedDate">Dicetak: -</p>
+            </div>
+        </div>
+
+        <!-- Ringkasan Saldo Cetak -->
+        <div class="grid grid-cols-3 gap-3 mb-5">
+            <div class="border border-emerald-300 bg-emerald-50 rounded-lg p-3">
+                <p class="text-[11px] font-bold uppercase text-emerald-800">Total Pemasukan</p>
+                <p id="printIncome" class="text-lg font-extrabold text-emerald-700 mt-0.5">Rp 0</p>
+            </div>
+            <div class="border border-red-300 bg-red-50 rounded-lg p-3">
+                <p class="text-[11px] font-bold uppercase text-red-800">Total Pengeluaran</p>
+                <p id="printExpense" class="text-lg font-extrabold text-red-700 mt-0.5">Rp 0</p>
+            </div>
+            <div class="border border-slate-400 bg-slate-100 rounded-lg p-3">
+                <p class="text-[11px] font-bold uppercase text-slate-700">Saldo Akhir / Total Kas</p>
+                <p id="printBalance" class="text-lg font-extrabold text-slate-900 mt-0.5">Rp 0</p>
+            </div>
+        </div>
+
+        <!-- Tabel Transaksi Cetak -->
+        <table class="w-full text-left border-collapse border border-gray-300 text-xs mb-8">
+            <thead>
+                <tr class="bg-bareti-800 text-white">
+                    <th class="border border-gray-300 py-2 px-2.5 text-center w-10">No</th>
+                    <th class="border border-gray-300 py-2 px-2.5 w-24">Tanggal</th>
+                    <th class="border border-gray-300 py-2 px-2.5">Keterangan / Uraian</th>
+                    <th class="border border-gray-300 py-2 px-2.5 text-right w-28">Pemasukan</th>
+                    <th class="border border-gray-300 py-2 px-2.5 text-right w-28">Pengeluaran</th>
+                </tr>
+            </thead>
+            <tbody id="printTableBody">
+                <!-- Diisi via JS -->
+            </tbody>
+            <tfoot>
+                <tr class="bg-gray-100 font-bold">
+                    <td colspan="3" class="border border-gray-300 py-2 px-2.5 text-right uppercase">Total</td>
+                    <td id="printFootIncome" class="border border-gray-300 py-2 px-2.5 text-right text-emerald-700">Rp 0</td>
+                    <td id="printFootExpense" class="border border-gray-300 py-2 px-2.5 text-right text-red-700">Rp 0</td>
+                </tr>
+                <tr class="bg-slate-100 font-extrabold">
+                    <td colspan="3" class="border border-gray-300 py-2 px-2.5 text-right uppercase">Saldo Akhir</td>
+                    <td colspan="2" id="printFootBalance" class="border border-gray-300 py-2 px-2.5 text-center text-slate-900">Rp 0</td>
+                </tr>
+            </tfoot>
+        </table>
+
+        <!-- Bagian Pengesahan: Tanda Tangan & Cap Digital -->
+        <div class="mt-10 grid grid-cols-2 gap-8 text-center text-xs relative break-inside-avoid">
+            <!-- Ketua -->
+            <div class="flex flex-col items-center">
+                <p class="font-medium text-gray-700">Mengetahui,</p>
+                <p class="font-bold text-gray-900 mt-0.5">Ketua BARETI FC</p>
+                <div class="h-24 w-48 flex items-center justify-center relative my-1">
+                    <!-- Cap digital jika aktif, ditempel rapi di area tanda tangan Ketua -->
+                    <div id="printStampContainer" class="pointer-events-none select-none"></div>
+                    <img id="printSigKetua" src="" alt="Tanda Tangan Ketua" class="hidden max-h-20 max-w-[160px] object-contain relative z-10">
+                </div>
+                <p id="printNamaKetua" class="font-bold text-gray-900 border-b border-gray-800 px-6 pb-0.5 min-w-[180px]">( Nama Ketua )</p>
+            </div>
+
+            <!-- Bendahara -->
+            <div class="flex flex-col items-center">
+                <p id="printSignDatePlace" class="font-medium text-gray-700">Dibuat oleh,</p>
+                <p class="font-bold text-gray-900 mt-0.5">Bendahara BARETI FC</p>
+                <div class="h-24 w-48 flex items-center justify-center relative my-1">
+                    <img id="printSigBendahara" src="" alt="Tanda Tangan Bendahara" class="hidden max-h-20 max-w-[160px] object-contain relative z-10">
+                </div>
+                <p id="printNamaBendahara" class="font-bold text-gray-900 border-b border-gray-800 px-6 pb-0.5 min-w-[180px]">( Nama Bendahara )</p>
+            </div>
+        </div>
+    </div>
+
+    <!-- ==================== MODAL PENGATURAN LAPORAN (TTD, CAP, LOGO) ==================== -->
+    <div id="settingsModal" class="no-print hidden fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
+        <div class="bg-white rounded-2xl shadow-2xl max-w-3xl w-full max-h-[92vh] flex flex-col overflow-hidden">
+            <!-- Modal Header -->
+            <div class="bg-bareti-800 text-white px-5 py-4 flex items-center justify-between flex-shrink-0">
+                <div class="flex items-center gap-2.5">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="settings" aria-hidden="true" class="lucide lucide-settings w-5 h-5"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"></path><circle cx="12" cy="12" r="3"></circle></svg>
+                    <div>
+                        <h3 class="font-bold text-base leading-tight">Pengaturan Laporan &amp; Identitas</h3>
+                        <p class="text-xs text-red-100">Logo klub, nama pengurus, tanda tangan digital &amp; cap stempel</p>
+                    </div>
+                </div>
+                <button onclick="closeSettingsModal()" class="p-1.5 rounded-lg hover:bg-white/20 transition">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="x" aria-hidden="true" class="lucide lucide-x w-5 h-5"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg>
+                </button>
+            </div>
+
+            <!-- Modal Body -->
+            <div class="p-5 overflow-y-auto space-y-6 flex-1">
+
+                <!-- 1. Logo Klub -->
+                <div class="bg-gray-50 border border-gray-200 rounded-2xl p-4">
+                    <h4 class="font-bold text-sm text-gray-800 mb-3 flex items-center gap-2">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="shield" aria-hidden="true" class="lucide lucide-shield w-4 h-4 text-bareti-700"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"></path></svg>
+                        Logo Klub BARETI FC
+                    </h4>
+                    <div class="flex flex-col sm:flex-row items-center gap-4">
+                        <div id="settingsLogoPreview" class="w-20 h-20 rounded-xl border border-gray-300 bg-white p-1.5 flex items-center justify-center flex-shrink-0">
+                            <!-- Preview logo -->
+                        </div>
+                        <div class="space-y-2 text-center sm:text-left">
+                            <p class="text-xs text-gray-600">Gunakan logo perisai SVG default atau unggah logo asli Anda (PNG/JPG).</p>
+                            <div class="flex flex-wrap justify-center sm:justify-start gap-2">
+                                <label class="cursor-pointer inline-flex items-center gap-1.5 bg-bareti-700 hover:bg-bareti-800 text-white text-xs font-semibold px-3 py-2 rounded-xl transition">
+                                    <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="upload" aria-hidden="true" class="lucide lucide-upload w-3.5 h-3.5"><path d="M12 3v12"></path><path d="m17 8-5-5-5 5"></path><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path></svg>
+                                    <span>Upload Logo Kustom</span>
+                                    <input type="file" accept="image/png,image/jpeg,image/webp" onchange="handleLogoUpload(event)" class="hidden">
+                                </label>
+                                <button type="button" onclick="resetLogoToDefault()" class="inline-flex items-center gap-1.5 bg-white hover:bg-gray-100 text-gray-700 border border-gray-300 text-xs font-semibold px-3 py-2 rounded-xl transition">
+                                    Gunakan Logo Default
+                <!-- 2. Alamat Sekretariat & Nama Pengurus -->
+                <div class="space-y-4">
+                    <div>
+                        <label for="inputAlamatSekretariat" class="block text-xs font-bold text-gray-600 uppercase mb-1">Alamat Sekretariat</label>
+                        <input type="text" id="inputAlamatSekretariat" placeholder="Alamat Sekretariat: Rejosari RT 06 RW 03 Jampirejo Timur Temanggung 56215" class="w-full bg-gray-50 border border-gray-300 rounded-xl px-3.5 py-2 text-sm focus:ring-2 focus:ring-bareti-700 outline-none">
+                    </div>
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <div>
+                            <label for="inputNamaKetua" class="block text-xs font-bold text-gray-600 uppercase mb-1">Nama Ketua</label>
+                            <input type="text" id="inputNamaKetua" placeholder="Contoh: Budi Santoso" class="w-full bg-gray-50 border border-gray-300 rounded-xl px-3.5 py-2 text-sm focus:ring-2 focus:ring-bareti-700 outline-none">
+                        </div>
+                        <div>
+                            <label for="inputNamaBendahara" class="block text-xs font-bold text-gray-600 uppercase mb-1">Nama Bendahara</label>
+                            <input type="text" id="inputNamaBendahara" placeholder="Contoh: Andi Wijaya" class="w-full bg-gray-50 border border-gray-300 rounded-xl px-3.5 py-2 text-sm focus:ring-2 focus:ring-bareti-700 outline-none">
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 3. Tanda Tangan Digital -->
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <!-- TTD Ketua -->
+                    <div class="border border-gray-200 rounded-2xl p-3.5 bg-white">
+                        <div class="flex items-center justify-between mb-2">
+                            <h4 class="font-bold text-xs uppercase text-gray-700">TTD Digital Ketua</h4>
+                            </div></div></div></button><button type="button" onclick="clearCanvas('ketua')" class="text-xs text-red-600 hover:underline font-semibold">Hapus / Bersihkan</button>
+                        </div>
+                        <canvas id="sigCanvasKetua" width="320" height="140" class="signature-canvas w-full h-32 border border-gray-300 rounded-xl bg-white"></canvas>
+                        <div class="flex items-center justify-between mt-2">
+                            <span class="text-[11px] text-gray-500">Gambar langsung di atas atau:</span>
+                            <label class="cursor-pointer inline-flex items-center gap-1 text-xs font-semibold text-bareti-700 hover:underline">
+                                <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="image-plus" aria-hidden="true" class="lucide lucide-image-plus w-3.5 h-3.5"><path d="M16 5h6"></path><path d="M19 2v6"></path><path d="M21 11.5V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7.5"></path><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"></path><circle cx="9" cy="9" r="2"></circle></svg>
+                                <span>Upload PNG/JPG</span>
+                                <input type="file" accept="image/png,image/jpeg,image/webp" onchange="handleSigUpload(event, 'ketua')" class="hidden">
+                            </label>
+                        </div>
+                    </div>
+
+                    <!-- TTD Bendahara -->
+                    <div class="border border-gray-200 rounded-2xl p-3.5 bg-white">
+                        <div class="flex items-center justify-between mb-2">
+                            <h4 class="font-bold text-xs uppercase text-gray-700">TTD Digital Bendahara</h4>
+                            <button type="button" onclick="clearCanvas('bendahara')" class="text-xs text-red-600 hover:underline font-semibold">Hapus / Bersihkan</button>
+                        </div>
+                        <canvas id="sigCanvasBendahara" width="320" height="140" class="signature-canvas w-full h-32 border border-gray-300 rounded-xl bg-white"></canvas>
+                        <div class="flex items-center justify-between mt-2">
+                            <span class="text-[11px] text-gray-500">Gambar langsung di atas atau:</span>
+                            <label class="cursor-pointer inline-flex items-center gap-1 text-xs font-semibold text-bareti-700 hover:underline">
+                                <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="image-plus" aria-hidden="true" class="lucide lucide-image-plus w-3.5 h-3.5"><path d="M16 5h6"></path><path d="M19 2v6"></path><path d="M21 11.5V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7.5"></path><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"></path><circle cx="9" cy="9" r="2"></circle></svg>
+                                <span>Upload PNG/JPG</span>
+                                <input type="file" accept="image/png,image/jpeg,image/webp" onchange="handleSigUpload(event, 'bendahara')" class="hidden">
+                            </label>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 4. Cap Digital Klub -->
+                <div class="bg-gray-50 border border-gray-200 rounded-2xl p-4 space-y-3">
+                    <h4 class="font-bold text-sm text-gray-800 flex items-center gap-2">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="stamp" aria-hidden="true" class="lucide lucide-stamp w-4 h-4 text-bareti-700"><path d="M14 13V8.5C14 7 15 7 15 5a3 3 0 0 0-6 0c0 2 1 2 1 3.5V13"></path><path d="M20 15.5a2.5 2.5 0 0 0-2.5-2.5h-11A2.5 2.5 0 0 0 4 15.5V17a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1z"></path><path d="M5 22h14"></path></svg>
+                        Cap / Stempel Digital Klub
+                    </h4>
+                    <div class="flex flex-wrap gap-3 text-xs font-semibold">
+                        <label class="cursor-pointer inline-flex items-center gap-1.5 bg-white border border-gray-300 px-3 py-2 rounded-xl">
+                            <input type="radio" name="stampMode" value="auto" onchange="updateStampPreview()" class="accent-bareti-700">
+                            <span>Cap Bulat Otomatis "BARETI FC"</span>
+                        </label>
+                        <label class="cursor-pointer inline-flex items-center gap-1.5 bg-white border border-gray-300 px-3 py-2 rounded-xl">
+                            <input type="radio" name="stampMode" value="upload" onchange="updateStampPreview()" class="accent-bareti-700">
+                            <span>Upload Gambar Cap</span>
+                        </label>
+                        <label class="cursor-pointer inline-flex items-center gap-1.5 bg-white border border-gray-300 px-3 py-2 rounded-xl">
+                            <input type="radio" name="stampMode" value="none" onchange="updateStampPreview()" class="accent-bareti-700">
+                            <span>Tanpa Cap</span>
+                        </label>
+                    </div>
+
+                    <div id="stampControlsArea" class="flex flex-col sm:flex-row items-center gap-4 pt-2">
+                        <div class="w-28 h-28 rounded-xl border border-dashed border-gray-300 bg-white flex items-center justify-center flex-shrink-0 overflow-hidden">
+                            <div id="settingsStampPreview"></div>
+                        </div>
+                        <div class="flex-1 w-full space-y-2.5">
+                            <div id="stampUploadBtnWrap" class="hidden">
+                                <label class="cursor-pointer inline-flex items-center gap-1.5 bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold px-3 py-2 rounded-xl transition">
+                                    <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="upload" aria-hidden="true" class="lucide lucide-upload w-3.5 h-3.5"><path d="M12 3v12"></path><path d="m17 8-5-5-5 5"></path><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path></svg>
+                                    <span>Pilih File Cap (PNG/JPG)</span>
+                                    <input type="file" accept="image/png,image/jpeg,image/webp" onchange="handleStampUpload(event)" class="hidden">
+                                </label>
+                            </div>
+                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                <div>
+                                    <label class="flex justify-between text-xs text-gray-600 font-semibold mb-1">
+                                        <span>Ukuran Cap</span>
+                                        <span id="stampSizeVal">95px</span>
+                                    </label>
+                                    <input type="range" id="stampSize" min="60" max="140" value="95" oninput="updateStampPreview()" class="w-full accent-bareti-700">
+                                </div>
+                                <div>
+                                    <label class="flex justify-between text-xs text-gray-600 font-semibold mb-1">
+                                        <span>Transparansi</span>
+                                        <span id="stampOpacityVal">75%</span>
+                                    </label>
+                                    <input type="range" id="stampOpacity" min="20" max="100" value="75" oninput="updateStampPreview()" class="w-full accent-bareti-700">
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+            </div>
+
+            <!-- Modal Footer -->
+            <div class="bg-gray-50 border-t border-gray-200 px-5 py-3.5 flex items-center justify-end gap-2 flex-shrink-0">
+                <button type="button" onclick="closeSettingsModal()" class="px-4 py-2 text-sm font-semibold text-gray-700 bg-white border border-gray-300 rounded-xl hover:bg-gray-100 transition">
+                    Batal
+                </button>
+                <button type="button" onclick="saveSettings()" class="px-5 py-2 text-sm font-bold text-white bg-bareti-700 hover:bg-bareti-800 rounded-xl shadow transition flex items-center gap-1.5">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="check" aria-hidden="true" class="lucide lucide-check w-4 h-4"><path d="M20 6 9 17l-5-5"></path></svg>
+                    <span>Simpan Pengaturan</span>
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- ==================== MODAL KONFIRMASI (Pengganti confirm/alert) ==================== -->
+    <div id="confirmModal" class="no-print hidden fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+        <div class="bg-white rounded-2xl shadow-2xl max-w-sm w-full p-5 text-center space-y-4">
+            <div class="w-12 h-12 rounded-full bg-red-100 text-red-600 flex items-center justify-center mx-auto">
+                <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="alert-triangle" aria-hidden="true" class="lucide lucide-alert-triangle w-6 h-6"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"></path><path d="M12 9v4"></path><path d="M12 17h.01"></path></svg>
+            </div>
+            <div>
+                <h3 id="confirmTitle" class="font-bold text-gray-900 text-base">Konfirmasi</h3>
+                <p id="confirmMessage" class="text-sm text-gray-600 mt-1">Apakah Anda yakin?</p>
+            </div>
+            <div class="flex items-center justify-center gap-2 pt-1">
+                <button onclick="closeConfirmModal()" class="flex-1 py-2.5 text-sm font-semibold text-gray-700 bg-gray-100 hover:bg-gray-200 rounded-xl transition">
+                    Batal
+                </button>
+                <button id="confirmActionBtn" class="flex-1 py-2.5 text-sm font-bold text-white bg-red-600 hover:bg-red-700 rounded-xl transition">
+                    Ya, Lanjutkan
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- ==================== TOAST NOTIFICATION ==================== -->
+    <div id="toastContainer" class="no-print fixed bottom-4 right-4 z-50 flex flex-col gap-2 pointer-events-none"></div>
+
+    <!-- ==================== LOGIKA JAVASCRIPT ==================== -->
+    <script>
+        // --- Konstanta & Kunci LocalStorage ---
+        const STORAGE_KEY_TX = 'bareti_fc_transactions_v1';
+        const STORAGE_KEY_SETTINGS = 'bareti_fc_settings_v1';
+
+        const MONTH_NAMES = [
+            'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
+            'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'
+        ];
+
+        // --- Logo Default SVG BARETI FC (Merah Putih, Perisai, Laurel, Huruf B, BARETI FC) ---
+        const DEFAULT_LOGO_SVG = `
+        <svg viewBox="0 0 200 220" xmlns="http://www.w3.org/2000/svg" class="w-full h-full">
+            <defs>
+                <linearGradient id="shieldGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                    <stop offset="0%" stop-color="#dc2626"/>
+                    <stop offset="50%" stop-color="#B71C1C"/>
+                    <stop offset="100%" stop-color="#7f1d1d"/>
+                </linearGradient>
+            </defs>
+            <!-- Perisai Luar Putih & Merah -->
+            <path d="M100 6 C140 6 176 22 184 36 C192 92 174 166 100 212 C26 166 8 92 16 36 C24 22 60 6 100 6 Z" fill="#ffffff" stroke="#8B0000" stroke-width="5"/>
+            <path d="M100 15 C135 15 168 29 175 41 C182 91 166 158 100 201 C34 158 18 91 25 41 C32 29 65 15 100 15 Z" fill="url(#shieldGrad)"/>
+            <!-- Garis Dalam Tipis -->
+            <path d="M100 64 C122 64 140 72 146 79 C150 112 140 152 100 176 C60 152 50 112 54 79 C60 72 78 64 100 64 Z" fill="none" stroke="#ffffff" stroke-width="2" stroke-opacity="0.85"/>
+            <!-- Teks BARETI -->
+            <text x="100" y="54" text-anchor="middle" fill="#ffffff" font-family="Inter, Arial, sans-serif" font-weight="900" font-size="30" letter-spacing="2">BARETI</text>
+            <!-- Daun Laurel Kiri -->
+            <g fill="#ffffff">
+                <ellipse cx="44" cy="96" rx="4" ry="9" transform="rotate(-35 44 96)"/>
+                <ellipse cx="42" cy="116" rx="4" ry="9" transform="rotate(-25 42 116)"/>
+                <ellipse cx="46" cy="136" rx="4" ry="9" transform="rotate(-12 46 136)"/>
+                <ellipse cx="56" cy="154" rx="4" ry="9" transform="rotate(15 56 154)"/>
+                <path d="M62 168 Q38 135 44 88" fill="none" stroke="#ffffff" stroke-width="2.5"/>
+            </g>
+            <!-- Daun Laurel Kanan -->
+            <g fill="#ffffff">
+                <ellipse cx="156" cy="96" rx="4" ry="9" transform="rotate(35 156 96)"/>
+                <ellipse cx="158" cy="116" rx="4" ry="9" transform="rotate(25 158 116)"/>
+                <ellipse cx="154" cy="136" rx="4" ry="9" transform="rotate(12 154 136)"/>
+                <ellipse cx="144" cy="154" rx="4" ry="9" transform="rotate(-15 144 154)"/>
+                <path d="M138 168 Q162 135 156 88" fill="none" stroke="#ffffff" stroke-width="2.5"/>
+            </g>
+            <!-- Monogram IB / B -->
+            <rect x="74" y="92" width="8" height="44" rx="3" fill="#ffffff"/>
+            <text x="108" y="136" text-anchor="middle" fill="#ffffff" font-family="Georgia, serif" font-weight="900" font-size="68">B</text>
+            <!-- Teks FC & Cincin -->
+            <text x="100" y="158" text-anchor="middle" fill="#ffffff" font-family="Inter, Arial, sans-serif" font-weight="800" font-size="14" letter-spacing="1.5">FC</text>
+            <g fill="none" stroke="#ffffff" stroke-width="2.2">
+                <circle cx="91" cy="170" r="6"/>
+                <circle cx="100" cy="170" r="6"/>
+                <circle cx="109" cy="170" r="6"/>
+            </g>
+        </svg>`;
+
+        // --- Cap Bulat Otomatis SVG ---
+        function getAutoStampSVG(sizePx, opacityPct) {
+            return `
+            <svg viewBox="0 0 140 140" width="${sizePx}" height="${sizePx}" style="opacity: ${opacityPct / 100}; transform: rotate(-10deg);" xmlns="http://www.w3.org/2000/svg">
+                <circle cx="70" cy="70" r="64" fill="none" stroke="#B71C1C" stroke-width="4"/>
+                <circle cx="70" cy="70" r="56" fill="none" stroke="#B71C1C" stroke-width="1.5"/>
+                <circle cx="70" cy="70" r="38" fill="none" stroke="#B71C1C" stroke-width="1.5" stroke-dasharray="4 3"/>
+                <text x="70" y="34" text-anchor="middle" fill="#B71C1C" font-family="Inter, sans-serif" font-weight="900" font-size="12" letter-spacing="1.5">BARETI FC</text>
+                <text x="70" y="75" text-anchor="middle" fill="#B71C1C" font-family="Inter, sans-serif" font-weight="900" font-size="18" letter-spacing="1">BARETI</text>
+                <text x="70" y="91" text-anchor="middle" fill="#B71C1C" font-family="Inter, sans-serif" font-weight="800" font-size="10" letter-spacing="2">OFFICIAL</text>
+                <text x="70" y="116" text-anchor="middle" fill="#B71C1C" font-family="Inter, sans-serif" font-weight="800" font-size="9" letter-spacing="1">FOOTBALL CLUB</text>
+            </svg>`;
+        }
+
+        // --- State Aplikasi ---
+        const DEFAULT_ADDRESS = 'Alamat Sekretariat: Rejosari RT 06 RW 03 Jampirejo Timur Temanggung 56215';
+        let transactions = [];
+        let settings = {
+            logoDataUrl: '',
+            alamatSekretariat: DEFAULT_ADDRESS,
+            namaKetua: 'Ketua BARETI FC',
+            namaBendahara: 'Bendahara BARETI FC',
+            sigKetua: '',
+            sigBendahara: '',
+            stampMode: 'auto', // 'auto' | 'upload' | 'none'
+            stampDataUrl: '',
+            stampSize: 95,
+            stampOpacity: 75
+        };
+
+        // Temp state di dalam modal pengaturan
+        let tempLogo = '';
+        let tempStampDataUrl = '';
+        let confirmCallback = null;
+
+        // --- Inisialisasi Awal ---
+        document.addEventListener('DOMContentLoaded', () => {
+            loadData();
+            initFilterControls();
+            setDefaultFormDate();
+            initSignatureCanvas('sigCanvasKetua');
+            initSignatureCanvas('sigCanvasBendahara');
+            applyLogosToUI();
+            renderApp();
+            lucide.createIcons();
+        });
+
+        function loadData() {
+            // Load transaksi
+            try {
+                const rawTx = localStorage.getItem(STORAGE_KEY_TX);
+                if (rawTx) {
+                    transactions = JSON.parse(rawTx);
+                } else {
+                    transactions = getSampleTransactions();
+                    saveTransactions();
+                }
+            } catch (e) {
+                transactions = getSampleTransactions();
+            }
+
+            // Load pengaturan
+            try {
+                const rawSettings = localStorage.getItem(STORAGE_KEY_SETTINGS);
+                if (rawSettings) {
+                    settings = { ...settings, ...JSON.parse(rawSettings) };
+                }
+            } catch (e) {
+                console.error('Gagal memuat pengaturan:', e);
+            }
+        }
+
+        function saveTransactions() {
+            try {
+                localStorage.setItem(STORAGE_KEY_TX, JSON.stringify(transactions));
+            } catch (e) {
+                showToast('Gagal menyimpan data ke LocalStorage (memori penuh).', 'error');
+            }
+        }
+
+        function getSampleTransactions() {
+            const now = new Date();
+            const y = now.getFullYear();
+            const m = String(now.getMonth() + 1).padStart(2, '0');
+            return [
+                { id: 'tx-1', date: `${y}-${m}-02`, type: 'pemasukan', desc: 'Iuran bulanan anggota (20 pemain)', amount: 1000000 },
+                { id: 'tx-2', date: `${y}-${m}-05`, type: 'pengeluaran', desc: 'Sewa lapangan latihan rutin', amount: 350000 },
+                { id: 'tx-3', date: `${y}-${m}-09`, type: 'pengeluaran', desc: 'Beli 2 bola sepak & air mineral latihan', amount: 280000 },
+                { id: 'tx-4', date: `${y}-${m}-14`, type: 'pemasukan', desc: 'Donasi / Sponsor jersey lokal', amount: 500000 },
+                { id: 'tx-5', date: `${y}-${m}-18`, type: 'pengeluaran', desc: 'Bayar wasit & konsumsi laga persahabatan', amount: 220000 },
+            ];
+        }
+
+        function initFilterControls() {
+            const monthSelect = document.getElementById('filterMonth');
+            const yearSelect = document.getElementById('filterYear');
+            const now = new Date();
+
+            monthSelect.innerHTML = MONTH_NAMES.map((name, idx) =>
+                `<option value="${idx}" ${idx === now.getMonth() ? 'selected' : ''}>${name}</option>`
+            ).join('');
+
+            const currentYear = now.getFullYear();
+            let yearsHtml = '';
+            for (let y = currentYear - 2; y <= currentYear + 2; y++) {
+                yearsHtml += `<option value="${y}" ${y === currentYear ? 'selected' : ''}>${y}</option>`;
+            }
+            yearSelect.innerHTML = yearsHtml;
+        }
+
+        function setDefaultFormDate() {
+            const now = new Date();
+            const y = now.getFullYear();
+            const m = String(now.getMonth() + 1).padStart(2, '0');
+            const d = String(now.getDate()).padStart(2, '0');
+            document.getElementById('txDate').value = `${y}-${m}-${d}`;
+        }
+
+        // --- Format Rupiah & Tanggal ---
+        function formatRupiah(num) {
+            return 'Rp ' + Number(num || 0).toLocaleString('id-ID');
+        }
+
+        function formatDateID(dateStr) {
+            if (!dateStr) return '-';
+            const [y, m, d] = dateStr.split('-');
+            return `${d}/${m}/${y}`;
+        }
+
+        function getSelectedPeriod() {
+            const monthIdx = parseInt(document.getElementById('filterMonth').value, 10);
+            const year = parseInt(document.getElementById('filterYear').value, 10);
+            return { monthIdx, year, label: `${MONTH_NAMES[monthIdx]} ${year}` };
+        }
+
+        function getFilteredTransactions() {
+            const { monthIdx, year } = getSelectedPeriod();
+            return transactions
+                .filter(tx => {
+                    const [y, m] = tx.date.split('-').map(Number);
+                    return y === year && (m - 1) === monthIdx;
+                })
+                .sort((a, b) => a.date.localeCompare(b.date));
+        }
+
+        // --- Render Tampilan Utama ---
+        function renderApp() {
+            const { label } = getSelectedPeriod();
+            const filtered = getFilteredTransactions();
+
+            let totalIncome = 0;
+            let totalExpense = 0;
+            let incomeCount = 0;
+            let expenseCount = 0;
+
+            filtered.forEach(tx => {
+                if (tx.type === 'pemasukan') {
+                    totalIncome += Number(tx.amount);
+                    incomeCount++;
+                } else {
+                    totalExpense += Number(tx.amount);
+                    expenseCount++;
+                }
+            });
+
+            const balance = totalIncome - totalExpense;
+
+            // Update Dashboard Cards
+            document.getElementById('cardIncome').textContent = formatRupiah(totalIncome);
+            document.getElementById('cardIncomeCount').textContent = `${incomeCount} transaksi pemasukan`;
+            document.getElementById('cardExpense').textContent = formatRupiah(totalExpense);
+            document.getElementById('cardExpenseCount').textContent = `${expenseCount} transaksi pengeluaran`;
+            document.getElementById('cardBalance').textContent = formatRupiah(balance);
+            document.getElementById('cardBalanceLabel').textContent = balance >= 0 ? 'Saldo Kas Positif / Surplus' : 'Saldo Kas Minus / Defisit';
+
+            // Update Tabel
+            document.getElementById('tablePeriodLabel').textContent = `Periode: ${label}`;
+            document.getElementById('tableCountBadge').textContent = `${filtered.length} Data`;
+
+            const tbody = document.getElementById('txTableBody');
+            const emptyState = document.getElementById('emptyState');
+
+            if (filtered.length === 0) {
+                tbody.innerHTML = '';
+                emptyState.classList.remove('hidden');
+            } else {
+                emptyState.classList.add('hidden');
+                tbody.innerHTML = filtered.map(tx => {
+                    const isIncome = tx.type === 'pemasukan';
+                    const badgeClass = isIncome
+                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                        : 'bg-red-50 text-red-700 border-red-200';
+                    const amountClass = isIncome ? 'text-emerald-600' : 'text-red-600';
+                    const sign = isIncome ? '+' : '-';
+
+                    return `
+                    <tr class="hover:bg-gray-50 transition">
+                        <td class="py-3 px-4 whitespace-nowrap font-medium text-gray-600">${formatDateID(tx.date)}</td>
+                        <td class="py-3 px-4 text-gray-800 font-medium">${escapeHtml(tx.desc)}</td>
+                        <td class="py-3 px-4 whitespace-nowrap">
+                            <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold border ${badgeClass}">
+                                ${isIncome ? 'Pemasukan' : 'Pengeluaran'}
+                            </span>
+                        </td>
+                        <td class="py-3 px-4 whitespace-nowrap text-right font-bold ${amountClass}">
+                            ${sign} ${formatRupiah(tx.amount)}
+                        </td>
+                        <td class="py-3 px-4 whitespace-nowrap text-center">
+                            <div class="inline-flex items-center gap-1.5">
+                                <button onclick="editTransaction('${tx.id}')" title="Edit" class="p-1.5 rounded-lg text-slate-600 hover:bg-slate-200 transition">
+                                    <i data-lucide="pencil" class="w-4 h-4"></i>
+                                </button>
+                                <button onclick="confirmDeleteTransaction('${tx.id}')" title="Hapus" class="p-1.5 rounded-lg text-red-600 hover:bg-red-100 transition">
+                                    <i data-lucide="trash-2" class="w-4 h-4"></i>
+                                </button>
+                            </div>
+                        </td>
+                    </tr>`;
+                }).join('');
+            }
+
+            lucide.createIcons();
+        }
+
+        function escapeHtml(str) {
+            return String(str)
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;');
+        }
+
+        // --- CRUD Transaksi ---
+        function handleSaveTransaction(e) {
+            e.preventDefault();
+            const editId = document.getElementById('editTxId').value;
+            const date = document.getElementById('txDate').value;
+            const type = document.querySelector('input[name="txType"]:checked').value;
+            const desc = document.getElementById('txDesc').value.trim();
+            const amount = Number(document.getElementById('txAmount').value);
+
+            if (!date || !desc || amount <= 0) {
+                showToast('Mohon lengkapi semua kolom dengan benar.', 'error');
+                return;
+            }
+
+            if (editId) {
+                const idx = transactions.findIndex(t => t.id === editId);
+                if (idx !== -1) {
+                    transactions[idx] = { id: editId, date, type, desc, amount };
+                    showToast('Transaksi berhasil diperbarui!', 'success');
+                }
+            } else {
+                const newTx = {
+                    id: 'tx-' + Date.now(),
+                    date, type, desc, amount
+                };
+                transactions.push(newTx);
+                showToast('Transaksi berhasil ditambahkan!', 'success');
+            }
+
+            // Sinkronkan filter bulan & tahun ke tanggal transaksi yang baru diinput
+            const [y, m] = date.split('-').map(Number);
+            document.getElementById('filterMonth').value = m - 1;
+            const yearSelect = document.getElementById('filterYear');
+            if ([...yearSelect.options].some(opt => Number(opt.value) === y)) {
+                yearSelect.value = y;
+            }
+
+            saveTransactions();
+            resetForm();
+            renderApp();
+        }
+
+        function editTransaction(id) {
+            const tx = transactions.find(t => t.id === id);
+            if (!tx) return;
+
+            document.getElementById('editTxId').value = tx.id;
+            document.getElementById('txDate').value = tx.date;
+            document.querySelector(`input[name="txType"][value="${tx.type}"]`).checked = true;
+            document.getElementById('txDesc').value = tx.desc;
+            document.getElementById('txAmount').value = tx.amount;
+
+            document.getElementById('formTitle').textContent = 'Edit Transaksi Kas';
+            document.getElementById('submitTxBtn').innerHTML = `<i data-lucide="check" class="w-4 h-4"></i><span>Update Transaksi</span>`;
+            document.getElementById('cancelEditBtn').classList.remove('hidden');
+            lucide.createIcons();
+
+            document.getElementById('txForm').scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+
+        function resetForm() {
+            document.getElementById('editTxId').value = '';
+            document.getElementById('txDesc').value = '';
+            document.getElementById('txAmount').value = '';
+            document.querySelector('input[name="txType"][value="pemasukan"]').checked = true;
+            setDefaultFormDate();
+            document.getElementById('formTitle').textContent = 'Input Transaksi Kas';
+            document.getElementById('submitTxBtn').innerHTML = `<i data-lucide="save" class="w-4 h-4"></i><span>Simpan Transaksi</span>`;
+            document.getElementById('cancelEditBtn').classList.add('hidden');
+            lucide.createIcons();
+        }
+
+        function confirmDeleteTransaction(id) {
+            openConfirmModal(
+                'Hapus Transaksi?',
+                'Transaksi yang dihapus tidak dapat dikembalikan.',
+                () => {
+                    transactions = transactions.filter(t => t.id !== id);
+                    saveTransactions();
+                    renderApp();
+                    showToast('Transaksi telah dihapus.', 'info');
+                }
+            );
+        }
+
+        function openResetConfirm() {
+            openConfirmModal(
+                'Reset Semua Data?',
+                'Semua catatan transaksi kas di browser ini akan dihapus secara permanen.',
+                () => {
+                    transactions = [];
+                    saveTransactions();
+                    renderApp();
+                    showToast('Semua data transaksi telah direset.', 'info');
+                }
+            );
+        }
+
+        // --- Logo Helper ---
+        function getLogoHTML() {
+            if (settings.logoDataUrl) {
+                return `<img src="${settings.logoDataUrl}" alt="Logo BARETI FC" class="w-full h-full object-contain rounded-lg">`;
+            }
+            return DEFAULT_LOGO_SVG;
+        }
+
+        function applyLogosToUI() {
+            const logoHtml = getLogoHTML();
+            document.getElementById('headerLogoContainer').innerHTML = logoHtml;
+            document.getElementById('printLogoContainer').innerHTML = logoHtml;
+
+            const addrText = settings.alamatSekretariat || DEFAULT_ADDRESS;
+            const headerAddr = document.getElementById('headerAddress');
+            const printAddr = document.getElementById('printAddress');
+            if (headerAddr) headerAddr.textContent = addrText;
+            if (printAddr) printAddr.textContent = addrText;
+        }
+
+        // --- Fitur Download file index.html untuk dipakai offline ---
+        function downloadIndexHtml() {
+            try {
+                const htmlContent = '<!DOCTYPE html>\n' + document.documentElement.outerHTML;
+                const blob = new Blob([htmlContent], { type: 'text/html;charset=utf-8' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = 'index.html';
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+                URL.revokeObjectURL(url);
+                showToast('File index.html berhasil diunduh!', 'success');
+            } catch (e) {
+                showToast('Gagal mengunduh file index.html.', 'error');
+            }
+        }
+
+        // --- Fitur Cetak PDF / Print Laporan ---
+        function printReport() {
+            const { label } = getSelectedPeriod();
+            const filtered = getFilteredTransactions();
+
+            let totalIncome = 0;
+            let totalExpense = 0;
+
+            const printBody = document.getElementById('printTableBody');
+            if (filtered.length === 0) {
+                printBody.innerHTML = `<tr><td colspan="5" class="border border-gray-300 py-6 text-center text-gray-500">Tidak ada transaksi pada periode ini.</td></tr>`;
+            } else {
+                printBody.innerHTML = filtered.map((tx, idx) => {
+                    const isInc = tx.type === 'pemasukan';
+                    if (isInc) totalIncome += Number(tx.amount);
+                    else totalExpense += Number(tx.amount);
+                    return `
+                    <tr>
+                        <td class="border border-gray-300 py-1.5 px-2.5 text-center">${idx + 1}</td>
+                        <td class="border border-gray-300 py-1.5 px-2.5 whitespace-nowrap">${formatDateID(tx.date)}</td>
+                        <td class="border border-gray-300 py-1.5 px-2.5">${escapeHtml(tx.desc)}</td>
+                        <td class="border border-gray-300 py-1.5 px-2.5 text-right ${isInc ? 'text-emerald-700 font-semibold' : 'text-gray-400'}">${isInc ? formatRupiah(tx.amount) : '-'}</td>
+                        <td class="border border-gray-300 py-1.5 px-2.5 text-right ${!isInc ? 'text-red-700 font-semibold' : 'text-gray-400'}">${!isInc ? formatRupiah(tx.amount) : '-'}</td>
+                    </tr>`;
+                }).join('');
+            }
+
+            const balance = totalIncome - totalExpense;
+            const now = new Date();
+            const printedDateStr = `${now.getDate()} ${MONTH_NAMES[now.getMonth()]} ${now.getFullYear()}`;
+
+            // Isi metadata cetak
+            document.getElementById('printPeriodSubtitle').textContent = `Periode: ${label}`;
+            document.getElementById('printGeneratedDate').textContent = `Dicetak: ${printedDateStr}`;
+            document.getElementById('printSignDatePlace').textContent = `${printedDateStr}`;
+
+            document.getElementById('printIncome').textContent = formatRupiah(totalIncome);
+            document.getElementById('printExpense').textContent = formatRupiah(totalExpense);
+            document.getElementById('printBalance').textContent = formatRupiah(balance);
+
+            document.getElementById('printFootIncome').textContent = formatRupiah(totalIncome);
+            document.getElementById('printFootExpense').textContent = formatRupiah(totalExpense);
+            document.getElementById('printFootBalance').textContent = formatRupiah(balance);
+
+            // Nama & TTD Digital
+            document.getElementById('printNamaKetua').textContent = settings.namaKetua || '( Nama Ketua )';
+            document.getElementById('printNamaBendahara').textContent = settings.namaBendahara || '( Nama Bendahara )';
+
+            const imgKetua = document.getElementById('printSigKetua');
+            if (settings.sigKetua) {
+                imgKetua.src = settings.sigKetua;
+                imgKetua.classList.remove('hidden');
+            } else {
+                imgKetua.classList.add('hidden');
+            }
+
+            const imgBendahara = document.getElementById('printSigBendahara');
+            if (settings.sigBendahara) {
+                imgBendahara.src = settings.sigBendahara;
+                imgBendahara.classList.remove('hidden');
+            } else {
+                imgBendahara.classList.add('hidden');
+            }
+
+            // Cap Digital
+            const stampContainer = document.getElementById('printStampContainer');
+            stampContainer.className = 'pointer-events-none select-none absolute -left-8 -top-2 z-0';
+            if (settings.stampMode === 'auto') {
+                stampContainer.innerHTML = getAutoStampSVG(settings.stampSize, settings.stampOpacity);
+            } else if (settings.stampMode === 'upload' && settings.stampDataUrl) {
+                stampContainer.innerHTML = `<img src="${settings.stampDataUrl}" alt="Cap Klub" style="width:${settings.stampSize}px; opacity:${settings.stampOpacity / 100}; object-fit:contain;" />`;
+            } else {
+                stampContainer.innerHTML = '';
+            }
+
+            applyLogosToUI();
+            window.print();
+        }
+
+        // --- Fitur Share ke WhatsApp ---
+        function shareToWhatsApp() {
+            const { label } = getSelectedPeriod();
+            const filtered = getFilteredTransactions();
+
+            let totalIncome = 0;
+            let totalExpense = 0;
+            filtered.forEach(tx => {
+                if (tx.type === 'pemasukan') totalIncome += Number(tx.amount);
+                else totalExpense += Number(tx.amount);
+            });
+            const balance = totalIncome - totalExpense;
+
+            let text = `*LAPORAN KAS BULANAN - BARETI FC*\n`;
+            text += `${settings.alamatSekretariat || DEFAULT_ADDRESS}\n`;
+            text += `Periode: *${label}*\n`;
+            text += `━━━━━━━━━━━━━━━━━━━━\n`;
+            text += `✅ *Total Pemasukan:* ${formatRupiah(totalIncome)}\n`;
+            text += `❌ *Total Pengeluaran:* ${formatRupiah(totalExpense)}\n`;
+            text += `💰 *Saldo Akhir:* *${formatRupiah(balance)}*\n`;
+            text += `━━━━━━━━━━━━━━━━━━━━\n`;
+
+            if (filtered.length > 0) {
+                text += `*Rincian Transaksi:*\n`;
+                filtered.slice(0, 15).forEach((tx, idx) => {
+                    const icon = tx.type === 'pemasukan' ? '➕' : '➖';
+                    text += `${idx + 1}. [${formatDateID(tx.date)}] ${tx.desc} (${icon} ${formatRupiah(tx.amount)})\n`;
+                });
+                if (filtered.length > 15) {
+                    text += `...dan ${filtered.length - 15} transaksi lainnya.\n`;
+                }
+            } else {
+                text += `_Belum ada transaksi pada bulan ini._\n`;
+            }
+
+            text += `\n_Dilaporkan oleh Bendahara BARETI FC_`;
+
+            const url = `https://wa.me/?text=${encodeURIComponent(text)}`;
+            window.open(url, '_blank', 'noopener,noreferrer');
+        }
+
+        // --- Modal Pengaturan (Logo, TTD Canvas/Upload, Cap Digital) ---
+        function openSettingsModal() {
+            tempLogo = settings.logoDataUrl;
+            tempStampDataUrl = settings.stampDataUrl;
+
+            document.getElementById('inputAlamatSekretariat').value = settings.alamatSekretariat || DEFAULT_ADDRESS;
+            document.getElementById('inputNamaKetua').value = settings.namaKetua || '';
+            document.getElementById('inputNamaBendahara').value = settings.namaBendahara || '';
+
+            document.getElementById('settingsLogoPreview').innerHTML = tempLogo
+                ? `<img src="${tempLogo}" class="w-full h-full object-contain">`
+                : DEFAULT_LOGO_SVG;
+
+            // Load gambar tanda tangan tersimpan ke canvas
+            drawImageToCanvas('sigCanvasKetua', settings.sigKetua);
+            drawImageToCanvas('sigCanvasBendahara', settings.sigBendahara);
+
+            // Cap settings
+            const radio = document.querySelector(`input[name="stampMode"][value="${settings.stampMode || 'auto'}"]`);
+            if (radio) radio.checked = true;
+            document.getElementById('stampSize').value = settings.stampSize || 95;
+            document.getElementById('stampOpacity').value = settings.stampOpacity || 75;
+            updateStampPreview();
+
+            document.getElementById('settingsModal').classList.remove('hidden');
+            lucide.createIcons();
+        }
+
+        function closeSettingsModal() {
+            document.getElementById('settingsModal').classList.add('hidden');
+        }
+
+        function handleLogoUpload(e) {
+            const file = e.target.files[0];
+            if (!file) return;
+            const reader = new FileReader();
+            reader.onload = ev => {
+                tempLogo = ev.target.result;
+                document.getElementById('settingsLogoPreview').innerHTML = `<img src="${tempLogo}" class="w-full h-full object-contain">`;
+            };
+            reader.readAsDataURL(file);
+        }
+
+        function resetLogoToDefault() {
+            tempLogo = '';
+            document.getElementById('settingsLogoPreview').innerHTML = DEFAULT_LOGO_SVG;
+        }
+
+        function handleStampUpload(e) {
+            const file = e.target.files[0];
+            if (!file) return;
+            const reader = new FileReader();
+            reader.onload = ev => {
+                tempStampDataUrl = ev.target.result;
+                updateStampPreview();
+            };
+            reader.readAsDataURL(file);
+        }
+
+        function updateStampPreview() {
+            const mode = document.querySelector('input[name="stampMode"]:checked')?.value || 'auto';
+            const size = Number(document.getElementById('stampSize').value);
+            const opacity = Number(document.getElementById('stampOpacity').value);
+
+            document.getElementById('stampSizeVal').textContent = `${size}px`;
+            document.getElementById('stampOpacityVal').textContent = `${opacity}%`;
+
+            const uploadBtnWrap = document.getElementById('stampUploadBtnWrap');
+            const preview = document.getElementById('settingsStampPreview');
+
+            if (mode === 'upload') {
+                uploadBtnWrap.classList.remove('hidden');
+                preview.innerHTML = tempStampDataUrl
+                    ? `<img src="${tempStampDataUrl}" style="width:${Math.min(size, 100)}px; opacity:${opacity/100}; object-fit:contain;">`
+                    : `<span class="text-[10px] text-gray-400 text-center px-2">Belum ada gambar cap</span>`;
+            } else if (mode === 'auto') {
+                uploadBtnWrap.classList.add('hidden');
+                preview.innerHTML = getAutoStampSVG(Math.min(size, 100), opacity);
+            } else {
+                uploadBtnWrap.classList.add('hidden');
+                preview.innerHTML = `<span class="text-[10px] text-gray-400">Tanpa Cap</span>`;
+            }
+        }
+
+        // --- Inisialisasi Canvas Tanda Tangan (Mouse & Sentuhan Layar) ---
+        function initSignatureCanvas(canvasId) {
+            const canvas = document.getElementById(canvasId);
+            const ctx = canvas.getContext('2d');
+            let drawing = false;
+
+            ctx.lineWidth = 2.5;
+            ctx.lineCap = 'round';
+            ctx.lineJoin = 'round';
+            ctx.strokeStyle = '#111827';
+
+            function getPos(e) {
+                const rect = canvas.getBoundingClientRect();
+                const scaleX = canvas.width / rect.width;
+                const scaleY = canvas.height / rect.height;
+                const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+                const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+                return {
+                    x: (clientX - rect.left) * scaleX,
+                    y: (clientY - rect.top) * scaleY
+                };
+            }
+
+            function start(e) {
+                drawing = true;
+                const pos = getPos(e);
+                ctx.beginPath();
+                ctx.moveTo(pos.x, pos.y);
+                e.preventDefault();
+            }
+
+            function move(e) {
+                if (!drawing) return;
+                const pos = getPos(e);
+                ctx.lineTo(pos.x, pos.y);
+                ctx.stroke();
+                e.preventDefault();
+            }
+
+            function end() {
+                drawing = false;
+            }
+
+            canvas.addEventListener('mousedown', start);
+            canvas.addEventListener('mousemove', move);
+            window.addEventListener('mouseup', end);
+
+            canvas.addEventListener('touchstart', start, { passive: false });
+            canvas.addEventListener('touchmove', move, { passive: false });
+            window.addEventListener('touchend', end);
+        }
+
+        function clearCanvas(who) {
+            const canvas = document.getElementById(who === 'ketua' ? 'sigCanvasKetua' : 'sigCanvasBendahara');
+            const ctx = canvas.getContext('2d');
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+        }
+
+        function drawImageToCanvas(canvasId, dataUrl) {
+            const canvas = document.getElementById(canvasId);
+            const ctx = canvas.getContext('2d');
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            if (!dataUrl) return;
+            const img = new Image();
+            img.onload = () => {
+                const ratio = Math.min(canvas.width / img.width, canvas.height / img.height);
+                const w = img.width * ratio;
+                const h = img.height * ratio;
+                const x = (canvas.width - w) / 2;
+                const y = (canvas.height - h) / 2;
+                ctx.drawImage(img, x, y, w, h);
+            };
+            img.src = dataUrl;
+        }
+
+        function handleSigUpload(e, who) {
+            const file = e.target.files[0];
+            if (!file) return;
+            const reader = new FileReader();
+            reader.onload = ev => {
+                drawImageToCanvas(who === 'ketua' ? 'sigCanvasKetua' : 'sigCanvasBendahara', ev.target.result);
+            };
+            reader.readAsDataURL(file);
+        }
+
+        function isCanvasBlank(canvas) {
+            const blank = document.createElement('canvas');
+            blank.width = canvas.width;
+            blank.height = canvas.height;
+            return canvas.toDataURL() === blank.toDataURL();
+        }
+
+        function saveSettings() {
+            const cKetua = document.getElementById('sigCanvasKetua');
+            const cBendahara = document.getElementById('sigCanvasBendahara');
+
+            settings.logoDataUrl = tempLogo;
+            settings.alamatSekretariat = document.getElementById('inputAlamatSekretariat').value.trim() || DEFAULT_ADDRESS;
+            settings.namaKetua = document.getElementById('inputNamaKetua').value.trim() || 'Ketua BARETI FC';
+            settings.namaBendahara = document.getElementById('inputNamaBendahara').value.trim() || 'Bendahara BARETI FC';
+            settings.sigKetua = isCanvasBlank(cKetua) ? '' : cKetua.toDataURL('image/png');
+            settings.sigBendahara = isCanvasBlank(cBendahara) ? '' : cBendahara.toDataURL('image/png');
+            settings.stampMode = document.querySelector('input[name="stampMode"]:checked')?.value || 'auto';
+            settings.stampDataUrl = tempStampDataUrl;
+            settings.stampSize = Number(document.getElementById('stampSize').value);
+            settings.stampOpacity = Number(document.getElementById('stampOpacity').value);
+
+            try {
+                localStorage.setItem(STORAGE_KEY_SETTINGS, JSON.stringify(settings));
+                applyLogosToUI();
+                closeSettingsModal();
+                showToast('Pengaturan laporan berhasil disimpan!', 'success');
+            } catch (e) {
+                showToast('Gagal menyimpan pengaturan (ukuran gambar mungkin terlalu besar).', 'error');
+            }
+        }
+
+        // --- Modal Konfirmasi & Toast ---
+        function openConfirmModal(title, message, onConfirm) {
+            document.getElementById('confirmTitle').textContent = title;
+            document.getElementById('confirmMessage').textContent = message;
+            confirmCallback = onConfirm;
+            document.getElementById('confirmModal').classList.remove('hidden');
+        }
+
+        function closeConfirmModal() {
+            document.getElementById('confirmModal').classList.add('hidden');
+            confirmCallback = null;
+        }
+
+        document.getElementById('confirmActionBtn').addEventListener('click', () => {
+            if (typeof confirmCallback === 'function') confirmCallback();
+            closeConfirmModal();
+        });
+
+        function showToast(msg, type = 'info') {
+            const container = document.getElementById('toastContainer');
+            const colors = {
+                success: 'bg-emerald-700 text-white',
+                error: 'bg-red-700 text-white',
+                info: 'bg-slate-800 text-white'
+            };
+            const el = document.createElement('div');
+            el.className = `toast-anim px-4 py-2.5 rounded-xl shadow-lg text-xs sm:text-sm font-semibold ${colors[type] || colors.info}`;
+            el.textContent = msg;
+            container.appendChild(el);
+            setTimeout(() => {
+                el.style.opacity = '0';
+                el.style.transition = 'opacity 0.3s ease';
+                setTimeout(() => el.remove(), 300);
+            }, 2600);
+        }
+    </script>
+
+</div></body></html>
